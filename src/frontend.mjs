@@ -1,0 +1,212 @@
+import { extname } from "node:path";
+import { format } from "prettier";
+import ts from "typescript";
+
+const parameterRule = { id: "parameters", message: "形参应逐项换行，结束括号另起一行" };
+const tupleRule = { id: "return-tuple", message: "返回元组应逐项换行，结束括号另起一行" };
+const fieldRule = { id: "type-fields", message: "类型字段应逐项换行，结束括号另起一行" };
+const { OpenParenToken, CloseParenToken, OpenBracketToken, CloseBracketToken, OpenBraceToken, CloseBraceToken } =
+  ts.SyntaxKind;
+
+function parse(path, source) {
+  return ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+}
+
+function position(file, offset) {
+  const { line, character } = file.getLineAndCharacterOfPosition(offset);
+  return { line: line + 1, column: character + 1 };
+}
+
+function layoutLists(file) {
+  const lists = [];
+  const lineAt = offset => file.getLineAndCharacterOfPosition(offset).line;
+
+  function add(
+    node,
+    items,
+    openKind,
+    closeKind,
+    rule
+  ) {
+    if (!items.length) return;
+    const tokens = node.getChildren(file);
+    const open = tokens.find(token => token.kind === openKind);
+    const close = tokens.find(token => token.kind === closeKind);
+    if (!open || !close) return;
+
+    const breaks = [];
+    let previous = open.end;
+    for (const item of items) {
+      const start = item.getStart(file);
+      if (lineAt(previous) === lineAt(start)) {
+        const docStart = item.jsDoc?.[0]?.getStart(file);
+        const editAt = docStart >= previous && lineAt(docStart) === lineAt(start) ? docStart : start;
+        breaks.push({ editAt, reportAt: start, closing: false });
+      }
+      previous = item.end;
+    }
+
+    const end = close.getStart(file);
+    if (lineAt(previous) === lineAt(end)) breaks.push({ editAt: end, reportAt: end, closing: true });
+    if (breaks.length) lists.push({ opening: open.getStart(file), end, breaks, rule });
+  }
+
+  function inspectReturn(type) {
+    if (!type) return;
+    if (ts.isTupleTypeNode(type)) {
+      if (type.elements.length >= 2) {
+        add(type, type.elements, OpenBracketToken, CloseBracketToken, tupleRule);
+      }
+      for (const element of type.elements) inspectReturn(element);
+    } else if (
+      ts.isParenthesizedTypeNode(type) || ts.isTypeOperatorNode(type) || ts.isNamedTupleMember(type) ||
+      ts.isOptionalTypeNode(type) || ts.isRestTypeNode(type)
+    ) {
+      inspectReturn(type.type);
+    } else if (ts.isTypeReferenceNode(type) && /^(Promise|PromiseLike)$/.test(type.typeName.getText(file))) {
+      inspectReturn(type.typeArguments?.[0]);
+    } else if (ts.isUnionTypeNode(type) || ts.isIntersectionTypeNode(type)) {
+      for (const member of type.types) inspectReturn(member);
+    } else if (ts.isConditionalTypeNode(type)) {
+      inspectReturn(type.trueType);
+      inspectReturn(type.falseType);
+    }
+  }
+
+  function visit(node) {
+    if (ts.isFunctionLike(node)) {
+      // TypeScript 的 this 形参只声明接收者类型，调用时不会占用一个实参位置。
+      const receiver = node.parameters[0]?.name.getText(file) === "this";
+      if (node.parameters.length - Number(receiver) >= 3) {
+        add(node, node.parameters, OpenParenToken, CloseParenToken, parameterRule);
+      }
+      inspectReturn(node.type);
+    }
+    if (ts.isTypeLiteralNode(node) || ts.isInterfaceDeclaration(node)) {
+      add(node, node.members, OpenBraceToken, CloseBraceToken, fieldRule);
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(file);
+  return lists;
+}
+
+export function checkFrontend(path, source) {
+  if (extname(path) === ".css") return [];
+  const file = parse(path, source);
+  if (file.parseDiagnostics.length) {
+    return file.parseDiagnostics.map(problem => ({
+      ...position(file, problem.start ?? 0),
+      rule: "parse",
+      message: ts.flattenDiagnosticMessageText(problem.messageText, " "),
+    }));
+  }
+  return layoutLists(file)
+    .flatMap(({ rule, breaks }) => breaks.map(({ reportAt }) => ({
+      ...position(file, reportAt),
+      rule: rule.id,
+      message: rule.message,
+    })))
+    .sort((left, right) => left.line - right.line || left.column - right.column);
+}
+
+function applyLayout(
+  path,
+  source,
+  eol
+) {
+  for (;;) {
+    const file = parse(path, source);
+    if (file.parseDiagnostics.length) return source;
+    const lists = layoutLists(file).sort((left, right) => left.opening - right.opening || right.end - left.end);
+    if (!lists.length) return source;
+    const edits = [];
+    let enclosedThrough = -1;
+    for (const list of lists) {
+      // 先展开外层，下轮解析得到的真实缩进再作为内层字段的基准。
+      if (list.opening < enclosedThrough) continue;
+      enclosedThrough = list.end;
+      const line = position(file, list.opening).line - 1;
+      const indent = source.slice(file.getLineStarts()[line]).match(/^[ \t]*/)[0];
+      const deeper = indent + (indent.includes("\t") ? "\t" : "  ");
+      for (const item of list.breaks) {
+        let from = item.editAt;
+        while (/[ \t]/.test(source[from - 1] ?? "")) from--;
+        edits.push({ from, to: item.editAt, replacement: eol + (item.closing ? indent : deeper) });
+      }
+    }
+    for (const edit of edits.sort((left, right) => right.from - left.from)) {
+      source = source.slice(0, edit.from) + edit.replacement + source.slice(edit.to);
+    }
+  }
+}
+
+function width(source, maxWidth) {
+  let count = 0;
+  let excess = 0;
+  let offset = 0;
+  let start;
+  let end;
+  for (const line of source.split("\n")) {
+    const overflow = [...line.replace(/\r$/, "").replaceAll("\t", "    ")].length - maxWidth;
+    if (overflow > 0) {
+      count++;
+      excess += overflow;
+      start ??= offset;
+      end = offset + line.length;
+    }
+    offset += line.length + 1;
+  }
+  return { count, excess, start, end };
+}
+
+function improves(candidate, original) {
+  return candidate.count < original.count || candidate.count === original.count && candidate.excess < original.excess;
+}
+
+export async function formatFrontend(
+  path,
+  source,
+  { maxWidth = 120 } = {}
+) {
+  const extension = extname(path);
+  const css = extension === ".css";
+  const parser = css ? "css" : /^\.[cm]?tsx?$/.test(extension) ? "typescript" : "babel";
+  const endOfLine = source.includes("\r\n") ? "crlf" : "lf";
+  const eol = endOfLine === "crlf" ? "\r\n" : "\n";
+  if (!css && parse(path, source).parseDiagnostics.length) return source;
+
+  const layout = value => css ? value : applyLayout(path, value, eol);
+  let result = layout(source);
+  const original = width(result, maxWidth);
+  if (!original.count) return result;
+
+  const options = {
+    filepath: path,
+    parser,
+    endOfLine,
+    printWidth: Math.max(20, maxWidth - 4),
+    embeddedLanguageFormatting: "off",
+  };
+  let best = original;
+  // 先只重排超宽行所在的语句。少数 JSX 和复杂类型只能靠完整语法树重新排版。
+  const ranges = css ? [{}] : [{ rangeStart: original.start, rangeEnd: original.end }, {}];
+  for (const range of ranges) {
+    let printed;
+    try {
+      printed = await format(result, { ...options, ...range });
+    } catch {
+      // 对打印器不支持的语法保留已完成的布局，由行宽检查给出剩余位置。
+      continue;
+    }
+    const candidate = layout(printed);
+    const candidateWidth = width(candidate, maxWidth);
+    if (improves(candidateWidth, best)) {
+      result = candidate;
+      best = candidateWidth;
+    }
+    if (!best.count) break;
+  }
+  return result;
+}

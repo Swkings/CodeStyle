@@ -1,0 +1,22 @@
+{
+  "name": "aistyle-format",
+  "version": "0.1.0",
+  "description": "Reusable source formatter and style checker for Go, TypeScript, JavaScript, Python, and CSS",
+  "type": "module",
+  "exports": "./src/index.mjs",
+  "bin": {
+    "aistyle": "./bin/aistyle.mjs"
+  },
+  "files": ["bin", "src", "go", "python", "STYLE.md"],
+  "engines": {
+    "node": "^22.20.0 || >=24"
+  },
+  "scripts": {
+    "test": "go -C go test ./... && python3 -B -m unittest discover -s python && node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "prettier": "3.6.2",
+    "typescript": "5.9.3"
+  },
+  "private": true
+}

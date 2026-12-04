@@ -1,0 +1,267 @@
+"""通过 AST 和 token 保留 Python 签名的语义与原始注释。"""
+
+import ast
+import io
+import json
+from pathlib import Path
+import re
+import sys
+import tokenize
+
+
+FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+PUNCTUATION = {"/", "*"}
+BRACKETS = {"(": ")", "[": "]", "{": "}"}
+LAYOUT = {tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT}
+
+
+class Source:
+    def __init__(self, path, text):
+        self.text = text
+        self.tree = ast.parse(text, filename=path)
+        self.nodes = list(ast.walk(self.tree))
+        self.lines = list(io.StringIO(text))
+        self.offsets = [0]
+        for line in self.lines:
+            self.offsets.append(self.offsets[-1] + len(line))
+        self.tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
+        self.starts = {token.start: i for i, token in enumerate(self.tokens) if token.type not in LAYOUT}
+        self.ends = {token.end: i for i, token in enumerate(self.tokens) if token.type == tokenize.OP}
+        self.brackets = {}
+        stack = []
+        for i, token in enumerate(self.tokens):
+            if token.type != tokenize.OP:
+                continue
+            if token.string in BRACKETS:
+                stack.append(i)
+            elif token.string in BRACKETS.values():
+                self.brackets[stack.pop()] = i
+        self.openings = {close: opening for opening, close in self.brackets.items()}
+        self.newline = "\r\n" if "\r\n" in text else "\n"
+        self.unit = next((token.string for token in self.tokens if token.type == tokenize.INDENT), "    ")
+
+    def position(self, line, byte_column):
+        # AST 的列位置按 UTF-8 字节计算，tokenize 按 Unicode 字符计算。
+        prefix = self.lines[line - 1].encode("utf-8")[:byte_column]
+        return line, len(prefix.decode("utf-8"))
+
+    def offset(self, position):
+        line, column = position
+        return self.offsets[line - 1] + column
+
+    def indentation(self, line):
+        return re.match(r"[ \t]*", self.lines[line - 1]).group()
+
+    def signatures(self):
+        methods = {
+            member
+            for node in self.nodes
+            if isinstance(node, ast.ClassDef)
+            for member in node.body
+            if isinstance(member, FUNCTIONS)
+        }
+        for node in self.nodes:
+            if not isinstance(node, FUNCTIONS):
+                continue
+            args = node.args
+            positional = [*args.posonlyargs, *args.args]
+            params = [*positional, *args.kwonlyargs]
+            count = len(params) + int(args.vararg is not None) + int(args.kwarg is not None)
+            has_receiver = node in methods and positional and positional[0].arg in {"self", "cls"}
+            if count - int(bool(has_receiver)) < 3:
+                continue
+
+            index = self.starts[self.position(node.lineno, node.col_offset)]
+            opening = index + (3 if isinstance(node, ast.AsyncFunctionDef) else 2)
+            # PEP 695 将泛型参数放在函数名和签名之间，先跳过整对方括号。
+            if self.tokens[opening].string == "[":
+                opening = self.brackets[opening] + 1
+            # lambda 形参里的逗号没有括号包裹，利用默认值范围将其与签名分隔符区分。
+            defaults = [default for default in (*args.defaults, *args.kw_defaults) if default is not None]
+            yield opening, self.brackets[opening], defaults, node.lineno
+
+    def field_tokens(
+        self,
+        opening,
+        closing,
+        protected,
+    ):
+        ranges = [
+            (self.position(node.lineno, node.col_offset), self.position(node.end_lineno, node.end_col_offset))
+            for node in protected
+        ]
+        start = last = None
+        preceding = self.tokens[opening]
+        fields = []
+        i = opening + 1
+        while i < closing:
+            token = self.tokens[i]
+            if token.type in LAYOUT:
+                i += 1
+                continue
+            if token.type == tokenize.OP and token.string == "," and not any(
+                left <= token.start < right for left, right in ranges
+            ):
+                if start is not None:
+                    fields.append((preceding, start, last))
+                preceding = token
+                start = last = None
+                i += 1
+                continue
+            if start is None:
+                start = token
+            i = self.brackets.get(i, i)
+            last = self.tokens[i]
+            i += 1
+        if start is not None:
+            fields.append((preceding, start, last))
+        return fields, last or preceding
+
+    def linebreak(
+        self,
+        left,
+        right,
+        indentation,
+    ):
+        return self.offset(left.end), self.offset(right.start), self.newline + indentation
+
+    def apply(self, edits):
+        text = self.text
+        for start, end, replacement in sorted(set(edits), reverse=True):
+            text = text[:start] + replacement + text[end:]
+        return text
+
+
+def diagnostic(token, message):
+    line, column = token.start
+    return {"line": line, "column": column + 1, "rule": "python-parameters", "message": message}
+
+
+def signature_changes(source):
+    diagnostics = []
+    edits = []
+    for opening, closing, defaults, line in source.signatures():
+        previous = source.tokens[opening]
+        indent = source.indentation(line)
+        fields, tail = source.field_tokens(opening, closing, defaults)
+        for separator, start, end in fields:
+            # 斜杠和独立星号规定调用方式，不占用形参名额。
+            if start is end and start.type == tokenize.OP and start.string in PUNCTUATION:
+                continue
+            if previous.end[0] == start.start[0]:
+                diagnostics.append(diagnostic(start, "参数应逐项换行"))
+                edits.append(source.linebreak(separator, start, indent + source.unit))
+            previous = end
+        close = source.tokens[closing]
+        if tail.end[0] == close.start[0]:
+            diagnostics.append(diagnostic(close, "参数结束括号应另起一行"))
+            edits.append(source.linebreak(tail, close, indent))
+    return diagnostics, edits
+
+
+def width(text):
+    return len(text.rstrip("\r\n").replace("\t", "    "))
+
+
+def collection_candidates(source):
+    formatted_strings = [
+        (source.position(node.lineno, node.col_offset), source.position(node.end_lineno, node.end_col_offset))
+        for node in source.nodes if isinstance(node, ast.JoinedStr)
+    ]
+    for node in source.nodes:
+        if isinstance(node, ast.Call):
+            protected = [*node.args, *node.keywords]
+        elif isinstance(node, ast.Dict):
+            protected = [key for key in node.keys if key is not None] + node.values
+        elif isinstance(node, (ast.List, ast.Set, ast.Tuple)):
+            protected = node.elts
+        else:
+            continue
+        if len(protected) < 2:
+            continue
+        close = source.ends.get(source.position(node.end_lineno, node.end_col_offset))
+        if close is None or close not in source.openings:
+            continue
+        opening = source.openings[close]
+        start = source.tokens[opening].start
+        # 调试用的 f 字符串会把表达式的原文拼入结果。
+        if any(left <= start < right for left, right in formatted_strings):
+            continue
+        # 赋值和返回中的元组可能省略括号。只有显式括号内才能安全续行。
+        if not isinstance(node, ast.Call) and start != source.position(
+            node.lineno, node.col_offset,
+        ):
+            continue
+        yield opening, close, protected
+
+
+def wrap_collections(source, max_width):
+    if not any(width(line) > max_width for line in source.lines):
+        return source.text
+    edits = []
+    used_lines = set()
+    for opening, closing, protected in collection_candidates(source):
+        opener = source.tokens[opening]
+        close = source.tokens[closing]
+        line = opener.start[0]
+        # 只拆分密集的单行容器。已跨行的单个表达式若超宽，交给调用方报告位置。
+        if line != close.start[0] or line in used_lines or width(source.lines[line - 1]) <= max_width:
+            continue
+        indent = source.indentation(line)
+        fields, tail = source.field_tokens(opening, closing, protected)
+        if len(fields) < 2 or any(start.start[0] != end.end[0] for _, start, end in fields):
+            continue
+        breaks = [source.linebreak(before, start, indent + source.unit) for before, start, _ in fields]
+        breaks.append(source.linebreak(tail, close, indent))
+        edits.extend(breaks)
+        used_lines.add(line)
+    return source.apply(edits)
+
+
+def inspect_file(
+    root,
+    name,
+    write,
+    max_width,
+):
+    result = {"path": name, "diagnostics": []}
+    try:
+        text = (root / name).read_bytes().decode("utf-8")
+        bom = "\ufeff" if text.startswith("\ufeff") else ""
+        source = Source(name, text[len(bom):])
+        result["diagnostics"], edits = signature_changes(source)
+        if not write:
+            return result
+        output = Source(name, source.apply(edits)) if edits else source
+        while True:
+            wrapped = wrap_collections(output, max_width)
+            if wrapped == output.text:
+                break
+            output = Source(name, wrapped)
+        if ast.dump(source.tree) != ast.dump(output.tree):
+            result["diagnostics"].append({
+                "line": 1, "column": 1, "rule": "python-format", "message": "格式化可能改变 Python 语义",
+            })
+            return result
+        result["diagnostics"], _ = signature_changes(output)
+        if bom + output.text != text:
+            result["output"] = bom + output.text
+    except (SyntaxError, tokenize.TokenError) as error:
+        line, column = error.args[1] if isinstance(error, tokenize.TokenError) else (error.lineno, error.offset)
+        result["diagnostics"] = [{
+            "line": line or 1, "column": max(1, column or 1), "rule": "parse", "message": str(error.args[0]),
+        }]
+    except (OSError, UnicodeError) as error:
+        result["diagnostics"] = [{"line": 1, "column": 1, "rule": "read", "message": str(error)}]
+    return result
+
+
+def main():
+    request = json.load(sys.stdin.buffer)
+    root = Path(request["root"])
+    files = [inspect_file(root, name, request["write"], request["maxWidth"]) for name in request["files"]]
+    json.dump({"files": files}, sys.stdout, separators=(",", ":"))
+
+
+if __name__ == "__main__":
+    main()
