@@ -11,7 +11,7 @@ const help = `用法
 init 在目标目录生成带中文注释的 codestyle.yaml。已存在时跳过。
 lint 默认只读检查。加 --fix 或使用 format 即可写回格式。
 check 是 lint 的别名，fmt 是 format 的别名。
-路径相对于 --root。未指定路径时扫描整个项目。支持 --json 输出。
+路径相对于 --root，扫描时应用配置中的 directories 和 ignore。支持 --json 输出。
 仅读取项目根目录的 codestyle.yaml，缺少配置时使用默认风格。`;
 
 async function main() {

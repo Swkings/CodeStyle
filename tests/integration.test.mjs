@@ -268,3 +268,86 @@ test("lint 默认只读，lint --fix 和 fmt 可以格式化路径", async t => 
   });
   assert.equal(run(root, "check").status, 0);
 });
+
+test("Git 项目自动检查跟踪文件和未忽略的新源码，跳过本地与生成内容", async t => {
+  const source = "function f(a, b, c) {}\n";
+  const root = await project(t, {
+    ".gitignore": "scratch/\nprivate.ts\n",
+    "src/new.ts": source,
+    "src/tracked.ts": source,
+    "scratch/versioned.ts": source,
+    "scratch/untracked.ts": "const broken = ;",
+    "private.ts": "const broken = ;",
+    "node_modules/example/index.js": "const broken = ;",
+    "public/script.bundle.js": "const broken = ;",
+    "public/theme.min.css": "}{",
+    "build/tool.ts": source,
+    "build/temporary.ts": "const broken = ;",
+    "external/source.ts": "const broken = ;",
+  });
+  const exec = promisify(execFile);
+  await exec("git", ["init", "-q"], { cwd: root });
+  await exec("git", ["init", "-q"], { cwd: join(root, "external") });
+  await exec(
+    "git",
+    ["add", "-f", "src/tracked.ts", "scratch/versioned.ts", "node_modules/example/index.js", "build/tool.ts"],
+    { cwd: root },
+  );
+
+  const formatted = run(root, "format", ".");
+  assert.deepEqual(formatted, {
+    status: 0,
+    scanned: 4,
+    changed: ["build/tool.ts", "scratch/versioned.ts", "src/new.ts", "src/tracked.ts"],
+    diagnostics: [],
+  });
+  assert.equal(await readFile(join(root, "scratch/untracked.ts"), "utf8"), "const broken = ;");
+  assert.equal(await readFile(join(root, "external/source.ts"), "utf8"), "const broken = ;");
+  assert.deepEqual(run(root, "format", "private.ts"), { status: 0, scanned: 0, changed: [], diagnostics: [] });
+});
+
+test("普通目录默认跳过缓存、构建产物和嵌套仓库", async t => {
+  const root = await project(t, {
+    "src/main.ts": "const present = true;\n",
+    "notes.txt": "const broken = ;",
+    ".vscode/project.ts": "const broken = ;",
+    "dist/bundle.js": "const broken = ;",
+    "build/temporary.ts": "const broken = ;",
+    "other/.git": "gitdir: mock-worktree-metadata\n",
+    "other/index.ts": "const broken = ;",
+    "public/bundle.min.js": Buffer.from([255, 254]),
+    "public/example.bundle.js": "const broken = ;",
+  });
+  assert.deepEqual(run(root, "lint", "."), { status: 0, scanned: 1, changed: [], diagnostics: [] });
+});
+
+test("directories 限制检查与格式化范围，并与命令路径和 ignore 共同生效", async t => {
+  const source = "function f(a, b, c) {}\n";
+  const root = await project(t, {
+    "codestyle.yaml": "directories:\n  - frontend/src\n  - internal\nignore:\n  - frontend/src/generated/**\n",
+    "frontend/src/app.ts": source,
+    "frontend/src/generated/schema.ts": source,
+    "frontend/legacy.ts": source,
+    "internal/process.ts": source,
+    "internal/dist/bundle.js": source,
+    "root.ts": source,
+  });
+  const diagnostics = run(root, "lint", ".").diagnostics;
+  assert.deepEqual([...new Set(diagnostics.map(issue => issue.path))], ["frontend/src/app.ts", "internal/process.ts"]);
+  assert.deepEqual(run(root, "format", "frontend", "frontend/src/app.ts"), {
+    status: 0, scanned: 1, changed: ["frontend/src/app.ts"], diagnostics: [],
+  });
+  assert.deepEqual(run(root, "format", "root.ts"), { status: 0, scanned: 0, changed: [], diagnostics: [] });
+  assert.equal(await readFile(join(root, "frontend/legacy.ts"), "utf8"), source);
+  assert.equal(await readFile(join(root, "internal/process.ts"), "utf8"), source);
+});
+
+test("directories 拒绝无效类型、普通文件和项目外路径", async t => {
+  const root = await project(t, { "source.ts": "const value = 1;\n" });
+  for (const directories of ["src", ["source.ts"], ["../"], [root], ["missing"]]) {
+    await writeFile(join(root, "codestyle.yaml"), `directories: ${JSON.stringify(directories)}\n`);
+    const result = spawnSync(process.execPath, [cli, "lint"], { cwd: root, encoding: "utf8" });
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /directories|路径超出项目目录|missing/);
+  }
+});

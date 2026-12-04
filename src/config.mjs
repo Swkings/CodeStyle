@@ -1,11 +1,12 @@
 import { readFile, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { Document, isMap, parseDocument } from "yaml";
 
 const configName = "codestyle.yaml";
 const descriptions = {
   maxWidth: "手写源码的最大行宽，单位为列，最小为 40。",
   tabWidth: "计算行宽时一个制表符占用的列数。",
+  directories: "只扫描列出的项目相对目录。留空时自动发现项目源码。",
   ignore: "相对项目根目录的排除路径。支持 glob，例如 \"frontend/bindings/**\"。",
   go: "Go 签名与结构体布局。",
   "go.minParameters": "达到此形参数量时逐项换行。方法接收者不计，false 关闭规则。",
@@ -47,6 +48,13 @@ function patterns(value = [], key) {
   return value;
 }
 
+function directories(value = [], key) {
+  if (!Array.isArray(value) || value.some(path => typeof path !== "string" || !path.trim() || isAbsolute(path))) {
+    throw new Error(`${key} 必须是项目相对目录的列表。`);
+  }
+  return value;
+}
+
 function group(fields) {
   return (value = {}, parent = "") => {
     if (!value || Array.isArray(value) || typeof value !== "object") {
@@ -64,6 +72,7 @@ function group(fields) {
 const normalizeConfig = group({
   maxWidth: integer(120, 40),
   tabWidth: integer(4, 1),
+  directories,
   ignore: patterns,
   go: group({
     minParameters: threshold(3),

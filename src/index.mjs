@@ -87,8 +87,8 @@ function originalNewlines(source, output) {
 async function processProject(write, { root = ".", paths = [] } = {}) {
   const projectRoot = resolve(root);
   const style = await readProjectConfig(projectRoot);
-  const { ignore, maxWidth, tabWidth, frontend } = style;
-  const files = await projectFiles(projectRoot, ignore, paths);
+  const { maxWidth, tabWidth, frontend } = style;
+  const files = await projectFiles(projectRoot, style, paths);
   const results = new Map();
   for (const [extension, helper] of Object.entries(helpers)) {
     const group = files.filter(file => extname(file.path) === extension);
