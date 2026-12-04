@@ -1,6 +1,6 @@
-# AIStyle
+# CodeStyle
 
-AIStyle 是独立的源码格式化 npm 包。它提供 CLI 和 Node API，可以在其他仓库检查或格式化 Go、TypeScript、JavaScript、Python 和 CSS。
+CodeStyle 是独立的源码格式化 npm 包 `aistyle-format`，提供 CLI 和 Node API，可检查或格式化 Go、TypeScript、JavaScript、Python 和 CSS。
 
 规则来自 [UIDesign 的代码格式与注释约定](../UIDesign/AGENTS.md) 和 [`task style`](../UIDesign/Taskfile.yml)。
 检查和修复范围见 [代码风格指南](STYLE.md)。
@@ -10,30 +10,37 @@ AIStyle 是独立的源码格式化 npm 包。它提供 CLI 和 Node API，可�
 工具需要 Node.js 22.20+ 或 24+。处理 Go 和 Python 文件时，分别需要 Go 1.27.3+ 和 Python 3。
 第一次运行 Go 检查时，Go 可能需要下载宽度和布局助手依赖的模块。
 
-在本仓库打包，再在目标项目安装。下面的路径以两个项目同处一个目录为例。
+打包并全局安装后，可以在其他项目目录直接运行 `codestyle`。
 
 ```sh
 cd CodeStyle
 npm ci
 npm pack
+npm install --global ./aistyle-format-0.3.0.tgz
 cd ../your-project
-npm install --save-dev ../CodeStyle/aistyle-format-0.2.0.tgz
-npm exec -- aistyle check
-npm exec -- aistyle format
+codestyle init
+codestyle lint .
+codestyle format .
 ```
 
-直接从工具仓库运行也可以，适合同时维护多个相邻项目。
+只安装在项目中时，可以通过 npm 调用。
 
 ```sh
-node ../CodeStyle/bin/aistyle.mjs check --root .
-node ../CodeStyle/bin/aistyle.mjs format --root . internal/service frontend/src
+npm install --save-dev ../CodeStyle/aistyle-format-0.3.0.tgz
+npm exec -- codestyle init
+npm exec -- codestyle lint .
 ```
 
-`check` 只读。 `format` 写回可以安全调整的文件，再报告其余问题。退出码 0 表示无问题，1 表示存在诊断，2 表示命令或环境错误。
-可以指定一个或多个文件、目录。加上 `--json` 可读取扫描数、修改列表和带文件位置的诊断。
+`codestyle lint` 只读检查。加 `--fix` 或改用 `codestyle format` 可写回能安全调整的格式，并报告其余问题。
+可以指定一个或多个文件或目录。省略路径时扫描当前项目。
+`fmt` 和 `check` 分别是 `format` 和 `lint` 的别名，原命令 `aistyle` 仍可使用。
+退出码 0 表示无问题，1 表示存在诊断，2 表示命令或环境错误。
+加上 `--json` 可读取扫描数、修改列表和带文件位置的诊断。
 
 ## 项目配置
 
+`codestyle init` 在当前目录生成包含全部默认值和逐项中文注释的 `.aistyle.yaml`。也可运行 `codestyle init 目录`。
+只要存在一种可识别的配置文件，就会提示并跳过初始化。
 项目根目录优先读取 `.aistyle.yaml`，其次是 `.aistyle.yml`、`.aistyle.json`。可以用 `--config` 指定其他 YAML 或 JSON 文件。
 无配置文件、空 YAML 和省略的配置项均沿用下列默认规则。配置中的 glob 相对项目根目录匹配。
 
@@ -71,9 +78,9 @@ Go 项目可先用 golangci-lint 做常规格式化，再应用声明布局和�
 
 ```sh
 golangci-lint fmt ./...
-npm exec -- aistyle format
+codestyle format .
 golangci-lint run ./...
-npm exec -- aistyle check
+codestyle lint .
 ```
 
 Node API 返回 `{ scanned, changed, diagnostics }`。诊断含 `path`、`line`、`column`、`rule` 和 `message`。

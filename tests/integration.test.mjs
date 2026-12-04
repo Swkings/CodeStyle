@@ -1,16 +1,19 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { execFile, spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { promisify } from "node:util";
+import { isMap, parseDocument } from "yaml";
+import { defaultStyle } from "../src/config.mjs";
 import { checkProject, checkWidth } from "../src/index.mjs";
 
 const cli = fileURLToPath(new URL("../bin/aistyle.mjs", import.meta.url));
 
 async function project(context, files) {
-  const root = await mkdtemp(join(tmpdir(), "aistyle external project "));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "aistyle external project ")));
   context.after(() => rm(root, { recursive: true, force: true }));
   for (const [name, source] of Object.entries(files)) {
     const path = join(root, name);
@@ -209,4 +212,66 @@ test("无效的 YAML 配置报出文件与字段，格式化不写入项目", as
     assert.match(result.stderr, expected);
     assert.equal(await readFile(join(root, "tool.ts"), "utf8"), source);
   }
+});
+
+test("init 为目标项目生成含完整默认值和逐项中文注释的 YAML", async t => {
+  const root = await project(t, { "target/sample.ts": "const value = 1;\n" });
+  const path = join(root, "target", ".aistyle.yaml");
+  assert.deepEqual(run(root, "init", "target"), { status: 0, created: true, path });
+  const original = await readFile(path, "utf8");
+  const document = parseDocument(original);
+  assert.deepEqual(document.errors, []);
+  assert.deepEqual(document.toJS(), defaultStyle);
+
+  function checkComments(map) {
+    for (const { key, value } of map.items) {
+      const previousLine = original.slice(0, key.range[0]).split("\n").at(-2);
+      assert.match(previousLine, /^\s*#.*\p{Script=Han}/u, `${key.value} 应包含中文注释`);
+      if (isMap(value)) checkComments(value);
+    }
+  }
+
+  checkComments(document.contents);
+  assert.deepEqual(run(root, "init", "--root", "target"), { status: 0, created: false, path });
+  assert.equal(await readFile(path, "utf8"), original);
+  assert.equal(run(root, "lint", "--root", "target", ".").status, 0);
+});
+
+test("init 不覆盖任何已识别的项目配置，也不会抢占旧配置的优先级", async t => {
+  for (const name of [".aistyle.yaml", ".aistyle.yml", ".aistyle.json"]) {
+    const original = name.endsWith(".json") ? '{"maxWidth":80}\n' : "# 保留原注释\nmaxWidth: 80\n";
+    const root = await project(t, { [name]: original });
+    const path = join(root, name);
+    assert.deepEqual(run(root, "init"), { status: 0, created: false, path });
+    assert.equal(await readFile(path, "utf8"), original);
+    if (name !== ".aistyle.yaml") {
+      await assert.rejects(readFile(join(root, ".aistyle.yaml")), { code: "ENOENT" });
+    }
+  }
+});
+
+test("并发执行 init 只创建一次配置", async t => {
+  const root = await project(t, {});
+  const exec = promisify(execFile);
+  const attempts = await Promise.all(Array.from({ length: 4 }, () =>
+    exec(process.execPath, [cli, "init", "--json"], { cwd: root, encoding: "utf8" })));
+  const results = attempts.map(attempt => JSON.parse(attempt.stdout));
+  assert.equal(results.filter(result => result.created).length, 1);
+  const path = join(root, ".aistyle.yaml");
+  assert.ok(results.every(result => result.path === path));
+  assert.deepEqual(parseDocument(await readFile(path, "utf8")).toJS(), defaultStyle);
+});
+
+test("lint 默认只读，lint --fix 和 fmt 可以格式化路径", async t => {
+  const source = "function render(a, b, c) {}\n";
+  const root = await project(t, { "one.ts": source, "two.ts": source });
+  assert.equal(run(root, "lint", ".").status, 1);
+  assert.equal(await readFile(join(root, "one.ts"), "utf8"), source);
+  assert.deepEqual(run(root, "lint", "one.ts", "--fix"), {
+    status: 0, scanned: 1, changed: ["one.ts"], diagnostics: [],
+  });
+  assert.deepEqual(run(root, "fmt", "."), {
+    status: 0, scanned: 2, changed: ["two.ts"], diagnostics: [],
+  });
+  assert.equal(run(root, "check").status, 0);
 });

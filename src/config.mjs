@@ -1,8 +1,25 @@
-import { readFile } from "node:fs/promises";
+import { lstat, readFile, writeFile } from "node:fs/promises";
 import { extname, resolve } from "node:path";
-import { parseDocument } from "yaml";
+import { Document, isMap, parseDocument } from "yaml";
 
 const configNames = [".aistyle.yaml", ".aistyle.yml", ".aistyle.json"];
+const descriptions = {
+  maxWidth: "手写源码的最大行宽，单位为列，最小为 40。",
+  tabWidth: "计算行宽时一个制表符占用的列数。",
+  ignore: "相对项目根目录的排除路径。支持 glob，例如 \"frontend/bindings/**\"。",
+  go: "Go 签名与结构体布局。",
+  "go.minParameters": "达到此形参数量时逐项换行。方法接收者不计，false 关闭规则。",
+  "go.minResults": "达到此返回值数量时逐项换行。最小为 2，false 关闭规则。",
+  "go.expandStructFields": "将非空结构体声明的字段逐项展开。",
+  "go.expandStructLiterals": "将非空结构体字面量的字段值逐项展开。",
+  frontend: "TypeScript 和 JavaScript 的声明布局。",
+  "frontend.minParameters": "达到此形参数量时逐项换行。解构算一项，this 接收者不计，false 关闭规则。",
+  "frontend.minReturnTupleElements": "显式返回元组达到此元素数量时逐项换行。false 关闭规则。",
+  "frontend.expandInterfaces": "将 TypeScript 接口的成员逐项展开。",
+  "frontend.expandObjectTypes": "将 TypeScript 对象类型的字段逐项展开。",
+  python: "Python 函数与方法的形参布局。",
+  "python.minParameters": "达到此形参数量时逐项换行。方法首个 self 或 cls 不计，false 关闭规则。",
+};
 
 function integer(fallback, minimum) {
   return (value = fallback, key) => {
@@ -66,6 +83,43 @@ const normalizeConfig = group({
 });
 
 export const defaultStyle = normalizeConfig();
+
+function annotateConfig(map, prefix = "") {
+  for (const { key, value } of map.items) {
+    const name = prefix + key.value;
+    key.commentBefore = " " + descriptions[name];
+    if (isMap(value)) {
+      key.spaceBefore = true;
+      annotateConfig(value, name + ".");
+    }
+  }
+}
+
+export async function initProjectConfig(root = ".") {
+  const directory = resolve(root);
+  for (const name of configNames) {
+    const path = resolve(directory, name);
+    try {
+      await lstat(path);
+      return { path, created: false };
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+  }
+
+  const path = resolve(directory, configNames[0]);
+  const document = new Document(defaultStyle);
+  document.commentBefore = " CodeStyle 默认风格配置。省略的配置项沿用工具默认值。";
+  annotateConfig(document.contents);
+  try {
+    // 独占创建让同时执行的 init 只写入一次。
+    await writeFile(path, document.toString(), { flag: "wx" });
+    return { path, created: true };
+  } catch (error) {
+    if (error.code === "EEXIST") return { path, created: false };
+    throw error;
+  }
+}
 
 function parseConfig(path, text) {
   if (!/^\.ya?ml$/i.test(extname(path))) return JSON.parse(text);
