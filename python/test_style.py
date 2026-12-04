@@ -4,7 +4,7 @@ import sys
 import tempfile
 import unittest
 
-from style import inspect_file
+from style import Style, inspect_file
 
 
 class PythonFormatterTest(unittest.TestCase):
@@ -17,7 +17,7 @@ class PythonFormatterTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "sample.py").write_bytes(source.encode("utf-8"))
-            return inspect_file(root, "sample.py", write, max_width)
+            return inspect_file(root, "sample.py", write, Style(max_width=max_width))
 
     def assertFormats(
         self,

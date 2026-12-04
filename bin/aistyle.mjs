@@ -5,7 +5,8 @@ import { checkProject, formatProject } from "../src/index.mjs";
 const help = `用法  aistyle <check|format> [--root 目录] [--config 文件] [--json] [路径...]
 
 check 检查源码，format 写回可安全修复的格式。
-路径相对于 --root。未指定路径时扫描整个项目。`;
+路径相对于 --root。未指定路径时扫描整个项目。
+默认依次查找 .aistyle.yaml、.aistyle.yml 和 .aistyle.json。`;
 
 async function main() {
   const { values, positionals } = parseArgs({

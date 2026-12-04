@@ -1,6 +1,8 @@
 import { extname } from "node:path";
 import { format } from "prettier";
 import ts from "typescript";
+import { defaultStyle } from "./config.mjs";
+import { columns } from "./width.mjs";
 
 const parameterRule = { id: "parameters", message: "形参应逐项换行，结束括号另起一行" };
 const tupleRule = { id: "return-tuple", message: "返回元组应逐项换行，结束括号另起一行" };
@@ -17,7 +19,7 @@ function position(file, offset) {
   return { line: line + 1, column: character + 1 };
 }
 
-function layoutLists(file) {
+function layoutLists(file, options) {
   const lists = [];
   const lineAt = offset => file.getLineAndCharacterOfPosition(offset).line;
 
@@ -32,7 +34,13 @@ function layoutLists(file) {
     const tokens = node.getChildren(file);
     const open = tokens.find(token => token.kind === openKind);
     const close = tokens.find(token => token.kind === closeKind);
-    if (!open || !close) return;
+    if (!open || !close) {
+      if (ts.isArrowFunction(node) && items.length === 1) {
+        const start = items[0].getStart(file);
+        lists.push({ opening: start, end: items[0].end, bareArrow: true, breaks: [{ reportAt: start }], rule });
+      }
+      return;
+    }
 
     const breaks = [];
     let previous = open.end;
@@ -54,7 +62,7 @@ function layoutLists(file) {
   function inspectReturn(type) {
     if (!type) return;
     if (ts.isTupleTypeNode(type)) {
-      if (type.elements.length >= 2) {
+      if (type.elements.length >= options.minReturnTupleElements) {
         add(type, type.elements, OpenBracketToken, CloseBracketToken, tupleRule);
       }
       for (const element of type.elements) inspectReturn(element);
@@ -77,12 +85,13 @@ function layoutLists(file) {
     if (ts.isFunctionLike(node)) {
       // TypeScript 的 this 形参只声明接收者类型，调用时不会占用一个实参位置。
       const receiver = node.parameters[0]?.name.getText(file) === "this";
-      if (node.parameters.length - Number(receiver) >= 3) {
+      if (options.minParameters && node.parameters.length - Number(receiver) >= options.minParameters) {
         add(node, node.parameters, OpenParenToken, CloseParenToken, parameterRule);
       }
-      inspectReturn(node.type);
+      if (options.minReturnTupleElements) inspectReturn(node.type);
     }
-    if (ts.isTypeLiteralNode(node) || ts.isInterfaceDeclaration(node)) {
+    if ((options.expandObjectTypes && ts.isTypeLiteralNode(node)) ||
+        (options.expandInterfaces && ts.isInterfaceDeclaration(node))) {
       add(node, node.members, OpenBraceToken, CloseBraceToken, fieldRule);
     }
     ts.forEachChild(node, visit);
@@ -92,7 +101,11 @@ function layoutLists(file) {
   return lists;
 }
 
-export function checkFrontend(path, source) {
+export function checkFrontend(
+  path,
+  source,
+  options = defaultStyle.frontend
+) {
   if (extname(path) === ".css") return [];
   const file = parse(path, source);
   if (file.parseDiagnostics.length) {
@@ -102,7 +115,7 @@ export function checkFrontend(path, source) {
       message: ts.flattenDiagnosticMessageText(problem.messageText, " "),
     }));
   }
-  return layoutLists(file)
+  return layoutLists(file, options)
     .flatMap(({ rule, breaks }) => breaks.map(({ reportAt }) => ({
       ...position(file, reportAt),
       rule: rule.id,
@@ -114,12 +127,15 @@ export function checkFrontend(path, source) {
 function applyLayout(
   path,
   source,
-  eol
+  eol,
+  options
 ) {
   for (;;) {
     const file = parse(path, source);
     if (file.parseDiagnostics.length) return source;
-    const lists = layoutLists(file).sort((left, right) => left.opening - right.opening || right.end - left.end);
+    const lists = layoutLists(file, options).sort(
+      (left, right) => left.opening - right.opening || right.end - left.end,
+    );
     if (!lists.length) return source;
     const edits = [];
     let enclosedThrough = -1;
@@ -130,6 +146,11 @@ function applyLayout(
       const line = position(file, list.opening).line - 1;
       const indent = source.slice(file.getLineStarts()[line]).match(/^[ \t]*/)[0];
       const deeper = indent + (indent.includes("\t") ? "\t" : "  ");
+      if (list.bareArrow) {
+        edits.push({ from: list.opening, to: list.opening, replacement: "(" + eol + deeper });
+        edits.push({ from: list.end, to: list.end, replacement: eol + indent + ")" });
+        continue;
+      }
       for (const item of list.breaks) {
         let from = item.editAt;
         while (/[ \t]/.test(source[from - 1] ?? "")) from--;
@@ -142,14 +163,18 @@ function applyLayout(
   }
 }
 
-function width(source, maxWidth) {
+function width(
+  source,
+  maxWidth,
+  tabWidth
+) {
   let count = 0;
   let excess = 0;
   let offset = 0;
   let start;
   let end;
   for (const line of source.split("\n")) {
-    const overflow = [...line.replace(/\r$/, "").replaceAll("\t", "    ")].length - maxWidth;
+    const overflow = columns(line.replace(/\r$/, ""), tabWidth) - maxWidth;
     if (overflow > 0) {
       count++;
       excess += overflow;
@@ -168,7 +193,7 @@ function improves(candidate, original) {
 export async function formatFrontend(
   path,
   source,
-  { maxWidth = 120 } = {}
+  { maxWidth = defaultStyle.maxWidth, tabWidth = defaultStyle.tabWidth, frontend = defaultStyle.frontend } = {}
 ) {
   const extension = extname(path);
   const css = extension === ".css";
@@ -177,9 +202,9 @@ export async function formatFrontend(
   const eol = endOfLine === "crlf" ? "\r\n" : "\n";
   if (!css && parse(path, source).parseDiagnostics.length) return source;
 
-  const layout = value => css ? value : applyLayout(path, value, eol);
+  const layout = value => css ? value : applyLayout(path, value, eol, frontend);
   let result = layout(source);
-  const original = width(result, maxWidth);
+  const original = width(result, maxWidth, tabWidth);
   if (!original.count) return result;
 
   const options = {
@@ -201,7 +226,7 @@ export async function formatFrontend(
       continue;
     }
     const candidate = layout(printed);
-    const candidateWidth = width(candidate, maxWidth);
+    const candidateWidth = width(candidate, maxWidth, tabWidth);
     if (improves(candidateWidth, best)) {
       result = candidate;
       best = candidateWidth;

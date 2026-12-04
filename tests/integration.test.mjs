@@ -76,3 +76,137 @@ test("reports hard line width at the configured position without counting UTF-16
   assert.equal(result.diagnostics[0].rule, "line-width");
   assert.equal(await readFile(join(root, "tool.ts"), "utf8"), "// " + "x".repeat(48) + "\r\n");
 });
+
+test("YAML 配置同时控制各语言的检查和格式化", async t => {
+  const root = await project(t, {
+    ".aistyle.yaml": [
+      "maxWidth: 80",
+      "tabWidth: 8",
+      "ignore:",
+      '  - "ignored/**"',
+      "go:",
+      "  minParameters: 2",
+      "  minResults: 3",
+      "  expandStructFields: false",
+      "  expandStructLiterals: false",
+      "frontend:",
+      "  minParameters: 1",
+      "  minReturnTupleElements: 1",
+      "  expandInterfaces: false",
+      "  expandObjectTypes: false",
+      "python:",
+      "  minParameters: 2",
+    ].join("\n"),
+    "types.go": "package sample\ntype Row struct{ X int }\nfunc f(a, b int) (Row, bool) { return Row{a + b}, true }\n",
+    "types.ts": [
+      "interface Row { x: number }",
+      "type Box = { value: number };",
+      "const fn = async x => x;",
+      "declare function tuple(): [string];",
+    ].join("\n") + "\n",
+    "tool.py": "def f(a, b):\n    return a + b\n",
+    "ignored/types.ts": "interface Hidden { x: number }\n",
+  });
+
+  const initial = run(root, "check");
+  assert.equal(initial.scanned, 3);
+  assert.deepEqual([...new Set(initial.diagnostics.map(issue => issue.rule))], [
+    "python-parameters", "go-parameters", "parameters", "return-tuple",
+  ]);
+  assert.deepEqual(run(root, "format"), {
+    status: 0, scanned: 3, changed: ["tool.py", "types.go", "types.ts"], diagnostics: [],
+  });
+  const read = name => readFile(join(root, name), "utf8");
+  assert.match(await read("types.go"), /type Row struct\s*\{ X int \}/);
+  assert.match(await read("types.go"), /\) \(Row, bool\)/);
+  assert.match(await read("types.go"), /return Row\{a \+ b\}, true/);
+  assert.match(await read("types.ts"), /async \(\n  x\n\) => x;/);
+  assert.match(await read("types.ts"), /function tuple\(\): \[\n  string\n\]/);
+  assert.match(await read("types.ts"), /interface Row \{ x: number \}/);
+  assert.match(await read("types.ts"), /type Box = \{ value: number \};/);
+  assert.match(await read("tool.py"), /def f\(\n    a,\n    b\n\):/);
+  assert.deepEqual(run(root, "format"), { status: 0, scanned: 3, changed: [], diagnostics: [] });
+});
+
+test("部分配置保留独立默认规则，false 可关闭各语言的签名阈值", async t => {
+  const root = await project(t, {
+    ".aistyle.yml": [
+      "go:",
+      "  minParameters: false",
+      "  minResults: false",
+      "  expandStructFields: false",
+      "frontend:",
+      "  minParameters: false",
+      "  minReturnTupleElements: false",
+      "  expandObjectTypes: false",
+      "python:",
+      "  minParameters: false",
+    ].join("\n"),
+    "types.go": "package sample\ntype Row struct{ X int }\nfunc f(a, b, c int) (Row, bool) { return Row{a}, true }\n",
+    "types.ts": "interface Row { x: number }\nfunction f(a, b, c): [number, string] { return [a, b]; }\n",
+    "tool.py": "def f(a, b, c): pass\n",
+  });
+  const rules = run(root, "check").diagnostics.map(issue => issue.rule);
+  assert.deepEqual([...new Set(rules)], ["go-struct-literal", "type-fields"]);
+  const formatted = run(root, "format");
+  assert.equal(formatted.status, 0);
+  assert.deepEqual(formatted.changed, ["types.go", "types.ts"]);
+  assert.match(await readFile(join(root, "types.go"), "utf8"), /func f\(a, b, c int\) \(Row, bool\)/);
+  assert.match(await readFile(join(root, "types.ts"), "utf8"), /function f\(a, b, c\): \[number, string\]/);
+});
+
+test("空 YAML 与无配置使用相同默认值，自动发现按 YAML、YML、JSON 顺序", async t => {
+  const root = await project(t, {
+    "tool.ts": "function f(a, b, c) {}\n" + "// " + "x".repeat(47) + "\n",
+  });
+  const defaults = await checkProject({ root });
+  assert.deepEqual([...new Set(defaults.diagnostics.map(issue => issue.rule))], ["parameters"]);
+
+  await writeFile(join(root, ".aistyle.json"), '{"maxWidth":40}');
+  assert.ok((await checkProject({ root })).diagnostics.some(issue => issue.rule === "line-width"));
+  await writeFile(join(root, ".aistyle.yml"), "frontend:\n  minParameters: 4\n");
+  assert.deepEqual((await checkProject({ root })).diagnostics, []);
+  await writeFile(join(root, ".aistyle.yaml"), "---\n# 项目使用默认风格\n");
+  assert.deepEqual(await checkProject({ root }), defaults);
+
+  const explicit = run(root, "check", "--config", ".aistyle.json");
+  assert.ok(explicit.diagnostics.some(issue => issue.rule === "line-width"));
+});
+
+test("自定义制表符列宽同时用于诊断和 Go、Python、前端的断行", async t => {
+  const source = {
+    ".aistyle.yaml": "maxWidth: 54\ntabWidth: 1\n",
+    "main.go": "package example\nfunc f() {\n\t_ = []int{12345678, 12345678, 12345678, 12345678}\n}\n",
+    "main.py": "def f():\n\tvalues = [12345678, 12345678, 12345678, 12345678]\n",
+    "main.ts": "function f() {\n\tconst xs = [12345678, 12345678, 12345678, 12345678];\n}\n",
+  };
+  const root = await project(t, source);
+  assert.deepEqual(run(root, "format").changed, []);
+  await writeFile(join(root, ".aistyle.yaml"), "maxWidth: 54\ntabWidth: 8\n");
+  assert.deepEqual(run(root, "check").diagnostics.map(issue => issue.path), ["main.go", "main.py", "main.ts"]);
+  assert.deepEqual(run(root, "format"), {
+    status: 0, scanned: 3, changed: ["main.go", "main.py", "main.ts"], diagnostics: [],
+  });
+});
+
+test("无效的 YAML 配置报出文件与字段，格式化不写入项目", async t => {
+  const source = "function f(a, b, c) {}\n";
+  const root = await project(t, { "tool.ts": source });
+  const invalid = [
+    ["go:\n  minResult: 2\n", /go\.minResult/],
+    ["go:\n  minResults: 1\n", /go\.minResults/],
+    ['frontend:\n  minParameters: "3"\n', /frontend\.minParameters/],
+    ["frontend:\n  expandInterfaces: 1\n", /frontend\.expandInterfaces/],
+    ["maxWidth: 80\nmaxWidth: 90\n", /keys must be unique/i],
+    ["ignore: [\n", /at line \d+, column \d+/i],
+    ["tabWidth: 0\n", /tabWidth/],
+  ];
+  for (const [config, expected] of invalid) {
+    await writeFile(join(root, ".aistyle.yaml"), config);
+    const result = spawnSync(process.execPath, [cli, "format"], { cwd: root, encoding: "utf8" });
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /\.aistyle\.yaml/);
+    assert.match(result.stderr, expected);
+    assert.equal(await readFile(join(root, "tool.ts"), "utf8"), source);
+  }
+});

@@ -1,6 +1,6 @@
 {
   "name": "aistyle-format",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Reusable source formatter and style checker for Go, TypeScript, JavaScript, Python, and CSS",
   "type": "module",
   "exports": "./src/index.mjs",
@@ -16,7 +16,8 @@
   },
   "dependencies": {
     "prettier": "3.6.2",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "yaml": "2.9.1"
   },
   "private": true
 }

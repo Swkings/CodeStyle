@@ -1,6 +1,7 @@
 """通过 AST 和 token 保留 Python 签名的语义与原始注释。"""
 
 import ast
+from dataclasses import dataclass
 import io
 import json
 from pathlib import Path
@@ -13,6 +14,13 @@ FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 PUNCTUATION = {"/", "*"}
 BRACKETS = {"(": ")", "[": "]", "{": "}"}
 LAYOUT = {tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT}
+
+
+@dataclass(frozen=True)
+class Style:
+    max_width: int = 120
+    tab_width: int = 4
+    min_parameters: int = 3
 
 
 class Source:
@@ -52,7 +60,9 @@ class Source:
     def indentation(self, line):
         return re.match(r"[ \t]*", self.lines[line - 1]).group()
 
-    def signatures(self):
+    def signatures(self, min_parameters):
+        if not min_parameters:
+            return
         methods = {
             member
             for node in self.nodes
@@ -68,7 +78,7 @@ class Source:
             params = [*positional, *args.kwonlyargs]
             count = len(params) + int(args.vararg is not None) + int(args.kwarg is not None)
             has_receiver = node in methods and positional and positional[0].arg in {"self", "cls"}
-            if count - int(bool(has_receiver)) < 3:
+            if count - int(bool(has_receiver)) < min_parameters:
                 continue
 
             index = self.starts[self.position(node.lineno, node.col_offset)]
@@ -137,10 +147,10 @@ def diagnostic(token, message):
     return {"line": line, "column": column + 1, "rule": "python-parameters", "message": message}
 
 
-def signature_changes(source):
+def signature_changes(source, min_parameters):
     diagnostics = []
     edits = []
-    for opening, closing, defaults, line in source.signatures():
+    for opening, closing, defaults, line in source.signatures(min_parameters):
         previous = source.tokens[opening]
         indent = source.indentation(line)
         fields, tail = source.field_tokens(opening, closing, defaults)
@@ -159,8 +169,8 @@ def signature_changes(source):
     return diagnostics, edits
 
 
-def width(text):
-    return len(text.rstrip("\r\n").replace("\t", "    "))
+def width(text, tab_width):
+    return len(text.rstrip("\r\n")) + (tab_width - 1) * text.count("\t")
 
 
 def collection_candidates(source):
@@ -195,8 +205,8 @@ def collection_candidates(source):
         yield opening, close, protected
 
 
-def wrap_collections(source, max_width):
-    if not any(width(line) > max_width for line in source.lines):
+def wrap_collections(source, style):
+    if not any(width(line, style.tab_width) > style.max_width for line in source.lines):
         return source.text
     edits = []
     used_lines = set()
@@ -205,7 +215,9 @@ def wrap_collections(source, max_width):
         close = source.tokens[closing]
         line = opener.start[0]
         # 只拆分密集的单行容器。已跨行的单个表达式若超宽，交给调用方报告位置。
-        if line != close.start[0] or line in used_lines or width(source.lines[line - 1]) <= max_width:
+        if line != close.start[0] or line in used_lines:
+            continue
+        if width(source.lines[line - 1], style.tab_width) <= style.max_width:
             continue
         indent = source.indentation(line)
         fields, tail = source.field_tokens(opening, closing, protected)
@@ -222,19 +234,19 @@ def inspect_file(
     root,
     name,
     write,
-    max_width,
+    style,
 ):
     result = {"path": name, "diagnostics": []}
     try:
         text = (root / name).read_bytes().decode("utf-8")
         bom = "\ufeff" if text.startswith("\ufeff") else ""
         source = Source(name, text[len(bom):])
-        result["diagnostics"], edits = signature_changes(source)
+        result["diagnostics"], edits = signature_changes(source, style.min_parameters)
         if not write:
             return result
         output = Source(name, source.apply(edits)) if edits else source
         while True:
-            wrapped = wrap_collections(output, max_width)
+            wrapped = wrap_collections(output, style)
             if wrapped == output.text:
                 break
             output = Source(name, wrapped)
@@ -243,7 +255,7 @@ def inspect_file(
                 "line": 1, "column": 1, "rule": "python-format", "message": "格式化可能改变 Python 语义",
             })
             return result
-        result["diagnostics"], _ = signature_changes(output)
+        result["diagnostics"], _ = signature_changes(output, style.min_parameters)
         if bom + output.text != text:
             result["output"] = bom + output.text
     except (SyntaxError, tokenize.TokenError) as error:
@@ -259,7 +271,12 @@ def inspect_file(
 def main():
     request = json.load(sys.stdin.buffer)
     root = Path(request["root"])
-    files = [inspect_file(root, name, request["write"], request["maxWidth"]) for name in request["files"]]
+    style = Style(
+        max_width=request.get("maxWidth", 120),
+        tab_width=request.get("tabWidth", 4),
+        min_parameters=request.get("style", {}).get("minParameters", 3),
+    )
+    files = [inspect_file(root, name, request["write"], style) for name in request["files"]]
     json.dump({"files": files}, sys.stdout, separators=(",", ":"))
 
 

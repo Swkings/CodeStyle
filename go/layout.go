@@ -39,7 +39,7 @@ type scannedToken struct {
 func processFile(
 	file *goSource,
 	write bool,
-	maxWidth int,
+	options styleOptions,
 	types *syntaxTypes,
 	hints map[int]bool,
 ) (
@@ -51,7 +51,7 @@ func processFile(
 		file:     file,
 		useEdits: write,
 	}
-	e.checkLayouts(classes)
+	e.checkLayouts(classes, options.Layout)
 	if !write {
 		return nil, e.issues
 	}
@@ -69,7 +69,7 @@ func processFile(
 			file:     current,
 			useEdits: true,
 		}
-		pass.wrapLongLines(maxWidth)
+		pass.wrapLongLines(options.MaxWidth, options.TabWidth)
 		next, problem := pass.render()
 		if problem != nil || bytes.Equal(next, output) {
 			break
@@ -84,26 +84,28 @@ func processFile(
 	verified := &editor{
 		file: final,
 	}
-	verified.checkLayouts(classes)
+	verified.checkLayouts(classes, options.Layout)
 	if bytes.Equal(file.text, output) {
 		return nil, verified.issues
 	}
 	return output, verified.issues
 }
 
-func (e *editor) checkLayouts(classes []bool) {
+func (e *editor) checkLayouts(classes []bool, options layoutOptions) {
 	compositeIndex := 0
 	ast.Inspect(e.file.tree, func(node ast.Node) bool {
 		switch n := node.(type) {
 		case *ast.FuncType:
-			e.fieldList(n.Params, 3, true, "go-parameters", "Go 形参")
-			e.fieldList(n.Results, 2, true, "go-results", "Go 返回值")
+			e.fieldList(n.Params, options.MinParameters, true, "go-parameters", "Go 形参")
+			e.fieldList(n.Results, options.MinResults, true, "go-results", "Go 返回值")
 		case *ast.StructType:
-			e.fieldList(n.Fields, 1, false, "go-struct-fields", "Go 结构体字段")
+			if options.ExpandStructFields {
+				e.fieldList(n.Fields, 1, false, "go-struct-fields", "Go 结构体字段")
+			}
 		case *ast.CompositeLit:
 			index := compositeIndex
 			compositeIndex++
-			if index < len(classes) && classes[index] {
+			if options.ExpandStructLiterals && index < len(classes) && classes[index] {
 				e.checkList(n.Lbrace, n.Rbrace, nodeSpans(n.Elts), true, "go-struct-literal", "Go 结构体字段值")
 			}
 		}
@@ -118,7 +120,7 @@ func (e *editor) fieldList(
 	rule,
 	label string,
 ) {
-	if list == nil || !list.Opening.IsValid() || list.NumFields() < minimum {
+	if minimum == 0 || list == nil || !list.Opening.IsValid() || list.NumFields() < minimum {
 		return
 	}
 	e.checkList(list.Opening, list.Closing, fieldSpans(list), comma, rule, label)

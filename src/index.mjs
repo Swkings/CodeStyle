@@ -4,12 +4,16 @@ import { chmod, lstat, readFile, rename, unlink, writeFile } from "node:fs/promi
 import { extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkFrontend, formatFrontend } from "./frontend.mjs";
-import { projectFiles, readProjectConfig, readSource } from "./project.mjs";
+import { readProjectConfig } from "./config.mjs";
+import { projectFiles, readSource } from "./project.mjs";
+import { checkWidth } from "./width.mjs";
+
+export { checkWidth } from "./width.mjs";
 
 const packageRoot = fileURLToPath(new URL("../", import.meta.url));
 const helpers = {
-  ".go": { command: "go", args: ["run", "-mod=readonly", "."], cwd: resolve(packageRoot, "go") },
-  ".py": { command: "python3", args: ["-B", resolve(packageRoot, "python/style.py")], cwd: packageRoot },
+  ".go": { language: "go", command: "go", args: ["run", "-mod=readonly", "."], cwd: resolve(packageRoot, "go") },
+  ".py": { language: "python", command: "python3", args: ["-B", "python/style.py"], cwd: packageRoot },
 };
 
 function runHelper(
@@ -17,12 +21,19 @@ function runHelper(
   root,
   files,
   write,
-  maxWidth
+  config
 ) {
   if (files.length === 0) return [];
   const result = spawnSync(helper.command, helper.args, {
     cwd: helper.cwd,
-    input: JSON.stringify({ root, files: files.map(file => file.path), write, maxWidth }),
+    input: JSON.stringify({
+      root,
+      files: files.map(file => file.path),
+      write,
+      maxWidth: config.maxWidth,
+      tabWidth: config.tabWidth,
+      style: config[helper.language],
+    }),
     encoding: "utf8",
     maxBuffer: 128 * 1024 * 1024,
     windowsHide: true,
@@ -43,23 +54,6 @@ function runHelper(
     throw new Error(`${helper.command} 返回的文件列表与输入不一致。`);
   }
   return output;
-}
-
-export function checkWidth(source, maxWidth = 120) {
-  const diagnostics = [];
-  source.split(/\r\n|\n|\r/).forEach((line, index) => {
-    let width = 0;
-    for (const char of line) width += char === "\t" ? 4 : 1;
-    if (width > maxWidth) {
-      diagnostics.push({
-        line: index + 1,
-        column: maxWidth + 1,
-        rule: "line-width",
-        message: `代码行有 ${width} 列，超过 ${maxWidth} 列。`,
-      });
-    }
-  });
-  return diagnostics;
 }
 
 async function replaceSource(
@@ -92,17 +86,18 @@ function originalNewlines(source, output) {
 
 async function processProject(write, { root = ".", paths = [], config } = {}) {
   const projectRoot = resolve(root);
-  const { ignore, maxWidth } = await readProjectConfig(projectRoot, config);
+  const style = await readProjectConfig(projectRoot, config);
+  const { ignore, maxWidth, tabWidth, frontend } = style;
   const files = await projectFiles(projectRoot, ignore, paths);
   const results = new Map();
   for (const [extension, helper] of Object.entries(helpers)) {
     const group = files.filter(file => extname(file.path) === extension);
-    for (const result of runHelper(helper, projectRoot, group, write, maxWidth)) results.set(result.path, result);
+    for (const result of runHelper(helper, projectRoot, group, write, style)) results.set(result.path, result);
   }
   for (const { path, source } of files) {
     if (results.has(path)) continue;
-    const output = write ? await formatFrontend(path, source, { maxWidth }) : source;
-    results.set(path, { path, output, diagnostics: checkFrontend(path, output) });
+    const output = write ? await formatFrontend(path, source, style) : source;
+    results.set(path, { path, output, diagnostics: checkFrontend(path, output, frontend) });
   }
 
   const changed = [];
@@ -110,7 +105,7 @@ async function processProject(write, { root = ".", paths = [], config } = {}) {
   for (const file of files) {
     const result = results.get(file.path);
     const output = originalNewlines(file.source, result.output ?? file.source);
-    const issues = [...result.diagnostics, ...checkWidth(output, maxWidth)];
+    const issues = [...result.diagnostics, ...checkWidth(output, maxWidth, tabWidth)];
     issues.sort((a, b) => a.line - b.line || a.column - b.column);
     diagnostics.push(...issues.map(issue => ({ path: file.path, ...issue })));
     if (write && output !== file.source) {

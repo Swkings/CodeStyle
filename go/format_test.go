@@ -119,13 +119,15 @@ func TestPreservesStringValuesOperandPrecedenceAndLayout(t *testing.T) {
 	file := parseFixture(t, source)
 	plainText := []byte(source)
 	ts := newSyntaxTypes([]*goSource{file})
-	output, issues := processFile(file, true, 72, ts, nil)
+	options := defaultStyle
+	options.MaxWidth = 72
+	output, issues := processFile(file, true, options, ts, nil)
 	if bytes.Equal(output, plainText) || output == nil || len(issues) != 0 {
 		t.Fatalf("expected valid and changed source, got %q, %+v", output, issues)
 	}
 
 	for _, line := range bytes.Split(output, []byte{'\n'}) {
-		if columns(line) > 72 {
+		if columns(line, options.TabWidth) > options.MaxWidth {
 			t.Errorf("line remains over width: %s", line)
 		}
 	}
@@ -150,7 +152,7 @@ func TestPreservesStringValuesOperandPrecedenceAndLayout(t *testing.T) {
 	if _, ok := index.(*ast.ParenExpr); !ok {
 		t.Fatalf("index target changed precedence: %T", index)
 	}
-	if output, issues := processFile(after, true, 72, ts, nil); output != nil || len(issues) != 0 {
+	if output, issues := processFile(after, true, options, ts, nil); output != nil || len(issues) != 0 {
 		t.Fatalf("second pass changed source: %q, %+v", output, issues)
 	}
 }
@@ -164,7 +166,9 @@ func TestIneligibleStringSyntaxStaysInSingleLiteral(t *testing.T) {
 		"//line another.go:5\n" +
 		"const LineMapped = \"" + longName + "\"\n"
 	file := parseFixture(t, source)
-	output, issues := processFile(file, true, 60, newSyntaxTypes([]*goSource{file}), nil)
+	options := defaultStyle
+	options.MaxWidth = 60
+	output, issues := processFile(file, true, options, newSyntaxTypes([]*goSource{file}), nil)
 	if output != nil || len(issues) != 0 {
 		t.Fatalf("ineligible syntax was changed: %q, %+v", output, issues)
 	}
@@ -178,10 +182,10 @@ func runFixture(
 ) response {
 	t.Helper()
 	data, err := json.Marshal(request{
-		Root:     root,
-		Files:    files,
-		Write:    write,
-		MaxWidth: 120,
+		Root:         root,
+		Files:        files,
+		Write:        write,
+		styleOptions: defaultStyle,
 	})
 	if err != nil {
 		t.Fatal(err)

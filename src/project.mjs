@@ -10,28 +10,6 @@ const excludedDirectories = new Set([
 const generatedHeader = /^(?:\s*(?:\/\/|#|\/\*|\*)\s*)(?:Code generated .*DO NOT EDIT\.|@generated\b)/m;
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-export async function readProjectConfig(root, configFile) {
-  const configPath = resolve(root, configFile ?? ".aistyle.json");
-  let config;
-  try {
-    config = JSON.parse(await readFile(configPath, "utf8"));
-  } catch (error) {
-    if (configFile === undefined && error.code === "ENOENT") return { maxWidth: 120, ignore: [] };
-    throw new Error(`${configPath}: ${error.message}`, { cause: error });
-  }
-  if (!config || Array.isArray(config) || typeof config !== "object") {
-    throw new Error(`${configPath}: 配置必须是 JSON 对象。`);
-  }
-  const { maxWidth = 120, ignore = [] } = config;
-  if (!Number.isInteger(maxWidth) || maxWidth < 40) {
-    throw new Error(`${configPath}: maxWidth 必须是大于等于 40 的整数。`);
-  }
-  if (!Array.isArray(ignore) || ignore.some(pattern => typeof pattern !== "string" || !pattern)) {
-    throw new Error(`${configPath}: ignore 必须是非空 glob 字符串的数组。`);
-  }
-  return { maxWidth, ignore };
-}
-
 function generatedSource(source) {
   const header = [];
   let blockComment = false;

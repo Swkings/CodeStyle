@@ -17,7 +17,7 @@ cd CodeStyle
 npm ci
 npm pack
 cd ../your-project
-npm install --save-dev ../CodeStyle/aistyle-format-0.1.0.tgz
+npm install --save-dev ../CodeStyle/aistyle-format-0.2.0.tgz
 npm exec -- aistyle check
 npm exec -- aistyle format
 ```
@@ -34,14 +34,35 @@ node ../CodeStyle/bin/aistyle.mjs format --root . internal/service frontend/src
 
 ## 项目配置
 
-项目根目录可以放置 `.aistyle.json`，也可用 `--config` 指定其他文件。配置中的 glob 相对项目根目录匹配。
+项目根目录优先读取 `.aistyle.yaml`，其次是 `.aistyle.yml`、`.aistyle.json`。可以用 `--config` 指定其他 YAML 或 JSON 文件。
+无配置文件、空 YAML 和省略的配置项均沿用下列默认规则。配置中的 glob 相对项目根目录匹配。
 
-```json
-{
-  "maxWidth": 120,
-  "ignore": ["frontend/bindings/**", "build/ios/xcode/**", "assets/vendor/**"]
-}
+```yaml
+maxWidth: 120
+tabWidth: 4
+ignore: []  # 例如 ["frontend/bindings/**", "build/ios/xcode/**"]
+
+go:
+  minParameters: 3
+  minResults: 2
+  expandStructFields: true
+  expandStructLiterals: true
+
+frontend:  # TypeScript 和 JavaScript 的声明布局
+  minParameters: 3
+  minReturnTupleElements: 2
+  expandInterfaces: true
+  expandObjectTypes: true
+
+python:
+  minParameters: 3
 ```
+
+`maxWidth` 至少 40 列，`tabWidth` 指行宽计算时一个制表符占的列数。
+各 `min` 值指定触发逐项换行的数量，设为 `false` 可关闭对应的声明规则。
+启用时 `go.minResults` 至少为 2，因为 Go 的常规格式化会收起单个无名返回值的括号。
+`expand` 开关分别控制声明或字面量的逐字段展开。
+关闭声明规则后，超宽行仍可按行宽规则断行。中文业务注释由作者和审查者维护。
 
 默认跳过依赖目录、常见缓存和构建输出、生成头标记及压缩文件。手写的构建工具可以留在检查范围。
 工具会检查构建标签不同的 Go 文件。项目包可解析时也用 Go 类型信息识别省略类型名的结构体字面量。

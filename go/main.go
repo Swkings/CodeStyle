@@ -17,10 +17,34 @@ import (
 )
 
 type request struct {
-	Root     string   `json:"root"`
-	Files    []string `json:"files"`
-	Write    bool     `json:"write"`
-	MaxWidth int      `json:"maxWidth"`
+	Root  string   `json:"root"`
+	Files []string `json:"files"`
+	Write bool     `json:"write"`
+	styleOptions
+}
+
+type styleOptions struct {
+	MaxWidth int           `json:"maxWidth"`
+	TabWidth int           `json:"tabWidth"`
+	Layout   layoutOptions `json:"style"`
+}
+
+type layoutOptions struct {
+	MinParameters        int  `json:"minParameters"`
+	MinResults           int  `json:"minResults"`
+	ExpandStructFields   bool `json:"expandStructFields"`
+	ExpandStructLiterals bool `json:"expandStructLiterals"`
+}
+
+var defaultStyle = styleOptions{
+	MaxWidth: 120,
+	TabWidth: 4,
+	Layout: layoutOptions{
+		MinParameters:        3,
+		MinResults:           2,
+		ExpandStructFields:   true,
+		ExpandStructLiterals: true,
+	},
 }
 
 type diagnostic struct {
@@ -60,15 +84,17 @@ func run(
 	input io.Reader,
 	output io.Writer,
 ) error {
-	var req request
+	req := request{
+		styleOptions: defaultStyle,
+	}
 	if err := json.NewDecoder(input).Decode(&req); err != nil {
 		return fmt.Errorf("invalid Go formatter request: %w", err)
 	}
 	if !filepath.IsAbs(req.Root) {
 		return fmt.Errorf("formatter root must be absolute")
 	}
-	if req.MaxWidth <= 0 {
-		req.MaxWidth = 120
+	if req.MaxWidth <= 0 || req.TabWidth <= 0 {
+		return fmt.Errorf("formatter widths must be positive")
 	}
 
 	root := filepath.Clean(req.Root)
@@ -110,7 +136,7 @@ func run(
 		if file == nil {
 			continue
 		}
-		output, issues := processFile(file, req.Write, req.MaxWidth, types, hints[file.fullPath])
+		output, issues := processFile(file, req.Write, req.styleOptions, types, hints[file.fullPath])
 		results[i].Diagnostics = append(results[i].Diagnostics, issues...)
 		if output != nil {
 			formatted := string(output)

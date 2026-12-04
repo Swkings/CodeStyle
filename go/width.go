@@ -17,12 +17,12 @@ type wrapCandidate struct {
 }
 
 // 优先在语法允许续行的位置断行。没有合适的语法边界时，再拆分单行字符串。
-func (e *editor) wrapLongLines(maxWidth int) {
+func (e *editor) wrapLongLines(maxWidth, tabWidth int) {
 	lines := bytes.Split(e.file.text, []byte{'\n'})
 	wide := make(map[int]bool)
 	for i, line := range lines {
 		content := bytes.TrimSuffix(line, []byte{'\r'})
-		if columns(content) > maxWidth {
+		if columns(content, tabWidth) > maxWidth {
 			wide[i+1] = true
 		}
 	}
@@ -78,7 +78,7 @@ func (e *editor) wrapLongLines(maxWidth int) {
 			if n.Kind != token.STRING || preserve[n] || !wide[e.line(n.Pos())] {
 				break
 			}
-			if cooked := e.splitLiteral(n, maxWidth); cooked != "" {
+			if cooked := e.splitLiteral(n, maxWidth, tabWidth); cooked != "" {
 				offer(n.Pos(), 5, func() {
 					change := e.editAt(n.Pos())
 					change.replacement = cooked
@@ -173,11 +173,15 @@ func wrapExpressions(expressions []ast.Expr, breakAfter func(
 	}
 }
 
-func columns(text []byte) int {
-	return utf8.RuneCount(text) + 3*bytes.Count(text, []byte{'\t'})
+func columns(text []byte, tabWidth int) int {
+	return utf8.RuneCount(text) + (tabWidth-1)*bytes.Count(text, []byte{'\t'})
 }
 
-func (e *editor) splitLiteral(literal *ast.BasicLit, maxWidth int) string {
+func (e *editor) splitLiteral(
+	literal *ast.BasicLit,
+	maxWidth,
+	tabWidth int,
+) string {
 	if strings.ContainsAny(literal.Value, "\r\n") {
 		return ""
 	}
@@ -199,13 +203,13 @@ func (e *editor) splitLiteral(literal *ast.BasicLit, maxWidth int) string {
 	}
 	start := e.file.positions.Offset(e.file.positions.LineStart(physical.Line))
 	prefix := e.file.text[start:physical.Offset]
-	indent := columns(prefix[:len(prefix)-len(bytes.TrimLeft(prefix, " \t"))])
-	firstWidth := maxWidth - columns(prefix) - len("( +")
-	continuationWidth := maxWidth - indent - 8
+	indent := columns(prefix[:len(prefix)-len(bytes.TrimLeft(prefix, " \t"))], tabWidth)
+	firstWidth := maxWidth - columns(prefix, tabWidth) - len("( +")
+	continuationWidth := maxWidth - indent - tabWidth - 4
 	if firstWidth < 5 || continuationWidth < 5 {
 		return ""
 	}
-	parts := splitStringValue(value, quote, firstWidth, continuationWidth)
+	parts := splitStringValue(value, quote, firstWidth, continuationWidth, tabWidth)
 	if len(parts) < 2 {
 		return ""
 	}
@@ -218,6 +222,7 @@ func splitStringValue(
 	quote func(string) string,
 	firstWidth,
 	continuationWidth int,
+	tabWidth int,
 ) []string {
 	var parts []string
 	for width := firstWidth; len(value) > 0; width = continuationWidth {
@@ -225,7 +230,7 @@ func splitStringValue(
 		for i := 0; i < len(value); {
 			char, size := utf8.DecodeRuneInString(value[i:])
 			i += size
-			encodedWidth := columns([]byte(quote(value[:i])))
+			encodedWidth := columns([]byte(quote(value[:i])), tabWidth)
 			if encodedWidth > width {
 				break
 			}
