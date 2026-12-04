@@ -1,8 +1,8 @@
-import { lstat, readFile, writeFile } from "node:fs/promises";
-import { extname, resolve } from "node:path";
+import { readFile, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { Document, isMap, parseDocument } from "yaml";
 
-const configNames = [".aistyle.yaml", ".aistyle.yml", ".aistyle.json"];
+const configName = "codestyle.yaml";
 const descriptions = {
   maxWidth: "手写源码的最大行宽，单位为列，最小为 40。",
   tabWidth: "计算行宽时一个制表符占用的列数。",
@@ -96,18 +96,7 @@ function annotateConfig(map, prefix = "") {
 }
 
 export async function initProjectConfig(root = ".") {
-  const directory = resolve(root);
-  for (const name of configNames) {
-    const path = resolve(directory, name);
-    try {
-      await lstat(path);
-      return { path, created: false };
-    } catch (error) {
-      if (error.code !== "ENOENT") throw error;
-    }
-  }
-
-  const path = resolve(directory, configNames[0]);
+  const path = resolve(root, configName);
   const document = new Document(defaultStyle);
   document.commentBefore = " CodeStyle 默认风格配置。省略的配置项沿用工具默认值。";
   annotateConfig(document.contents);
@@ -121,24 +110,15 @@ export async function initProjectConfig(root = ".") {
   }
 }
 
-function parseConfig(path, text) {
-  if (!/^\.ya?ml$/i.test(extname(path))) return JSON.parse(text);
-  const document = parseDocument(text);
-  const problem = document.errors[0] ?? document.warnings[0];
-  if (problem) throw problem;
-  return document.toJS() ?? {};
-}
-
-export async function readProjectConfig(root, configFile) {
-  const names = configFile === undefined ? configNames : [configFile];
-  for (const name of names) {
-    const path = resolve(root, name);
-    try {
-      return normalizeConfig(parseConfig(path, await readFile(path, "utf8")));
-    } catch (error) {
-      if (configFile === undefined && error.code === "ENOENT") continue;
-      throw new Error(`${path}: ${error.message}`, { cause: error });
-    }
+export async function readProjectConfig(root) {
+  const path = resolve(root, configName);
+  try {
+    const document = parseDocument(await readFile(path, "utf8"));
+    const problem = document.errors[0] ?? document.warnings[0];
+    if (problem) throw problem;
+    return normalizeConfig(document.toJS() ?? {});
+  } catch (error) {
+    if (error.code === "ENOENT") return defaultStyle;
+    throw new Error(`${path}: ${error.message}`, { cause: error });
   }
-  return defaultStyle;
 }

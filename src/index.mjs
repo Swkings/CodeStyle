@@ -66,7 +66,7 @@ async function replaceSource(
   if (!info.isFile() || readSource(await readFile(path), file.path) !== file.source) {
     throw new Error(`${file.path} 在格式化期间发生变动，请重新运行。`);
   }
-  const temp = `${path}.${randomUUID()}.aistyle-tmp`;
+  const temp = `${path}.${randomUUID()}.codestyle-tmp`;
   const mode = info.mode & 0o777;
   await writeFile(temp, output, { flag: "wx", mode });
   try {
@@ -84,9 +84,9 @@ function originalNewlines(source, output) {
     : output;
 }
 
-async function processProject(write, { root = ".", paths = [], config } = {}) {
+async function processProject(write, { root = ".", paths = [] } = {}) {
   const projectRoot = resolve(root);
-  const style = await readProjectConfig(projectRoot, config);
+  const style = await readProjectConfig(projectRoot);
   const { ignore, maxWidth, tabWidth, frontend } = style;
   const files = await projectFiles(projectRoot, ignore, paths);
   const results = new Map();

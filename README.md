@@ -2,8 +2,7 @@
 
 CodeStyle 是独立的源码格式化 npm 包 `aistyle-format`，提供 CLI 和 Node API，可检查或格式化 Go、TypeScript、JavaScript、Python 和 CSS。
 
-规则来自 [UIDesign 的代码格式与注释约定](../UIDesign/AGENTS.md) 和 [`task style`](../UIDesign/Taskfile.yml)。
-检查和修复范围见 [代码风格指南](STYLE.md)。
+默认规则和修复范围见 [代码风格指南](STYLE.md)。
 
 ## 安装
 
@@ -16,7 +15,7 @@ CodeStyle 是独立的源码格式化 npm 包 `aistyle-format`，提供 CLI 和 
 cd CodeStyle
 npm ci
 npm pack
-npm install --global ./aistyle-format-0.3.0.tgz
+npm install --global ./aistyle-format-0.4.0.tgz
 cd ../your-project
 codestyle init
 codestyle lint .
@@ -26,22 +25,21 @@ codestyle format .
 只安装在项目中时，可以通过 npm 调用。
 
 ```sh
-npm install --save-dev ../CodeStyle/aistyle-format-0.3.0.tgz
+npm install --save-dev ../CodeStyle/aistyle-format-0.4.0.tgz
 npm exec -- codestyle init
 npm exec -- codestyle lint .
 ```
 
 `codestyle lint` 只读检查。加 `--fix` 或改用 `codestyle format` 可写回能安全调整的格式，并报告其余问题。
 可以指定一个或多个文件或目录。省略路径时扫描当前项目。
-`fmt` 和 `check` 分别是 `format` 和 `lint` 的别名，原命令 `aistyle` 仍可使用。
+`fmt` 和 `check` 分别是 `format` 和 `lint` 的别名。
 退出码 0 表示无问题，1 表示存在诊断，2 表示命令或环境错误。
 加上 `--json` 可读取扫描数、修改列表和带文件位置的诊断。
 
 ## 项目配置
 
-`codestyle init` 在当前目录生成包含全部默认值和逐项中文注释的 `.aistyle.yaml`。也可运行 `codestyle init 目录`。
-只要存在一种可识别的配置文件，就会提示并跳过初始化。
-项目根目录优先读取 `.aistyle.yaml`，其次是 `.aistyle.yml`、`.aistyle.json`。可以用 `--config` 指定其他 YAML 或 JSON 文件。
+`codestyle init` 在当前目录生成包含全部默认值和逐项中文注释的 `codestyle.yaml`。也可运行 `codestyle init 目录`。
+如果目标文件已存在，初始化会跳过。检查和格式化读取项目根目录的 `codestyle.yaml`。
 无配置文件、空 YAML 和省略的配置项均沿用下列默认规则。配置中的 glob 相对项目根目录匹配。
 
 ```yaml
