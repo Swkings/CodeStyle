@@ -7,7 +7,7 @@
   "bin": {
     "codestyle": "./bin/codestyle.mjs"
   },
-  "files": ["bin", "src", "go", "python", "STYLE.md"],
+  "files": ["bin", "src", "go", "python", "STYLE.md", "examples"],
   "engines": {
     "node": "^22.20.0 || >=24"
   },

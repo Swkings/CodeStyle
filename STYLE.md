@@ -1,10 +1,12 @@
 # 代码格式与注释
 
-以下为默认风格。各项目可在 [YAML 配置](README.md#项目配置)中调整自动检查与格式化规则。
+以下示例使用默认风格。手写源码每行最多 120 列，制表符按 4 列计算。项目可通过 [YAML 配置](README.md#项目配置)调整规则。
 
-- Go、JavaScript、TypeScript 的函数、方法、匿名函数和函数类型达到三个形参时，起始括号后换行，每个形参单独一行，结束括号另起一行。Go 共享同一类型的名称分别计数，方法接收者不计。TypeScript 的 `this` 接收者不计，解构参数算一个。Python 定义和异步定义使用同一换行规则，直接声明在类中的方法不计首个 `self` 或 `cls`。
-- Go 签名达到两个返回值时逐项换行，命名返回值同样计数。TypeScript 显式声明多元素返回元组时逐项换行，含括起来、`readonly` 修饰以及 `Promise` 中的返回元组。
-- 非空 Go 结构体声明和字面量逐字段换行，含匿名结构体和集合中省略类型名的结构体。数字、字符串等普通数组和映射可使用紧凑布局。TypeScript 的接口和对象类型逐字段换行。
-- 手写 Go、JavaScript、TypeScript、Python 和 CSS 每行最多 120 列。制表符按四列计算。优先在参数、逻辑运算符、属性或 SQL 子句之间断行。格式化后仍过宽的字符串、正则、SQL 和测试输入会带位置报告，调整时对照原值和测试。
-- 对事务重放、并发顺序、坐标变换、组件嵌套等需要推理的逻辑，在相关代码旁用中文解释设计原因、边界条件或不变量。在审查时核对注释与实际行为的一致性。工具检查结构和行宽，业务解释由作者和审查者维护。
-- 生成文件由生成器维护。项目可以通过配置补充生成目录及第三方资源的路径。
+## 格式化示例
+
+- [Go](examples/go/STYLE.md)
+- [JavaScript](examples/javascript/STYLE.md)
+- [TypeScript](examples/typescript/STYLE.md)
+- [Python](examples/python/STYLE.md)
+- [CSS](examples/css/STYLE.md)
+- [通用示例（手动调整、中文注释与生成文件）](examples/shared/STYLE.md)
