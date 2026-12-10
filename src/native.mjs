@@ -28,7 +28,7 @@ export async function nativeCommands(root, files, config) {
 
   return Promise.all(files.map(async file => {
     const extension = extname(file.path);
-    const language = { ".go": "go", ".py": "python", ".css": "css" }[extension] ?? "frontend";
+    const language = { ".go": "go", ".py": "python", ".css": "css", ".java": "java" }[extension] ?? "frontend";
     const { format, check } = config[language];
     if (language === "go" && !format.length && !check.length) {
       const cwd = resolve(root, posix.dirname(file.path));

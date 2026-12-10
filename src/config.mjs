@@ -20,6 +20,14 @@ const descriptions = {
   "frontend.expandObjectTypes": "将 TypeScript 对象类型的字段逐项展开。",
   python: "Python 函数与方法的形参布局。",
   "python.minParameters": "达到此形参数量时逐项换行。方法首个 self 或 cls 不计，false 关闭规则。",
+  java: "Java 导入、类型、注解与参数布局。",
+  "java.minParameters": "方法、构造器形参或 record 组件达到此数量时逐项换行。false 关闭规则。",
+  "java.minArguments": "方法或构造器的实参达到此数量时逐项换行。false 关闭规则。",
+  "java.sortImports": "项目和第三方、java/javax、静态导入依次分组并分别排序。",
+  "java.blankLineAfterTypeOpening": "非空的顶层类型在开花括号后留一个空行。",
+  "java.annotationsOnOwnLine": "在类型、字段、方法和构造器声明前将前置注解逐项另起一行。",
+  "java.indentWidth": "Java 代码块每层缩进的空格数。",
+  "java.continuationIndent": "Java 参数列表和超宽逻辑表达式的续行缩进空格数。",
   lint: "通过 --with-lint 启用的项目原生格式化与检查命令。",
 };
 
@@ -78,7 +86,7 @@ function group(fields) {
 }
 
 const lintCommands = group({ format: command, check: command });
-for (const language of ["go", "frontend", "python", "css"]) {
+for (const language of ["go", "frontend", "python", "css", "java"]) {
   descriptions[`lint.${language}`] = `${language} 文件使用的原生命令。`;
   descriptions[`lint.${language}.format`] = "初步格式化命令，从标准输入读取文件并向标准输出返回格式化结果。";
   descriptions[`lint.${language}.check`] = "格式化后的只读检查命令，可用 {file} 或 {dir} 传入目标。";
@@ -104,7 +112,16 @@ const normalizeConfig = group({
   python: group({
     minParameters: threshold(3),
   }),
-  lint: group({ go: lintCommands, frontend: lintCommands, python: lintCommands, css: lintCommands }),
+  java: group({
+    minParameters: threshold(3),
+    minArguments: threshold(3),
+    sortImports: boolean,
+    blankLineAfterTypeOpening: boolean,
+    annotationsOnOwnLine: boolean,
+    indentWidth: integer(4, 1),
+    continuationIndent: integer(8, 1),
+  }),
+  lint: group({ go: lintCommands, frontend: lintCommands, python: lintCommands, css: lintCommands, java: lintCommands }),
 });
 
 export const defaultStyle = normalizeConfig();

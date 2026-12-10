@@ -4,7 +4,7 @@ import { extname, isAbsolute, posix, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 
 const extensions = new Set([
-  ".go", ".py", ".css", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts",
+  ".go", ".py", ".java", ".css", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts",
 ]);
 const excludedDirectories = new Set([
   ".cache", ".git", ".gradle", ".hg", ".idea", ".mypy_cache", ".mygo", ".next", ".nuxt", ".output",

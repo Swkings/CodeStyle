@@ -25,7 +25,27 @@ const packageRoot = fileURLToPath(new URL("../", import.meta.url));
 const helpers = {
   ".go": { language: "go", command: "go", args: ["run", "-mod=readonly", "."], cwd: resolve(packageRoot, "go") },
   ".py": { language: "python", command: "python3", args: ["-B", "python/style.py"], cwd: packageRoot },
+  ".java": { language: "java", command: "java", args: ["java/JavaStyle.java"], cwd: packageRoot },
 };
+
+function javaInput(files, sources, write, config, commentsOnly, verifyOriginal) {
+  const {
+    minParameters, minArguments, sortImports, blankLineAfterTypeOpening,
+    indentWidth, continuationIndent, annotationsOnOwnLine,
+  } = config.java;
+  // JDK 源文件启动器可直接运行辅助程序。每行 Base64 保持文件名和源码的边界。
+  const lines = [[
+    write, minParameters, minArguments, sortImports, blankLineAfterTypeOpening, config.maxWidth,
+    config.tabWidth, indentWidth, continuationIndent, annotationsOnOwnLine,
+    commentsOnly ? "comments" : verifyOriginal ? "verify" : "normal",
+  ].join("|")];
+  const encode = value => Buffer.from(value, "utf8").toString("base64");
+  for (const { path, source } of files) {
+    lines.push(encode(path), encode(sources.get(path) ?? source));
+    if (verifyOriginal) lines.push(encode(source));
+  }
+  return lines.join("\n") + "\n";
+}
 
 function runHelper(
   helper,
@@ -37,9 +57,8 @@ function runHelper(
   { commentsOnly = false, verifyOriginal = false } = {},
 ) {
   if (files.length === 0) return [];
-  const result = spawnSync(helper.command, helper.args, {
-    cwd: helper.cwd,
-    input: JSON.stringify({
+  const input = helper.language === "java" ?
+    javaInput(files, sources, write, config, commentsOnly, verifyOriginal) : JSON.stringify({
       root,
       files: files.map(file => file.path),
       sources: Object.fromEntries(files.filter(file => sources.has(file.path))
@@ -50,7 +69,10 @@ function runHelper(
       maxWidth: config.maxWidth,
       tabWidth: config.tabWidth,
       style: config[helper.language],
-    }),
+    });
+  const result = spawnSync(helper.command, helper.args, {
+    cwd: helper.cwd,
+    input,
     encoding: "utf8",
     maxBuffer: 128 * 1024 * 1024,
     windowsHide: true,
@@ -146,7 +168,7 @@ async function evaluateSources(root, files, sources, write, style, verifyOrigina
 
 function formattingFailed(result) {
   return result.diagnostics.some(issue =>
-    ["parse", "read", "go-format", "python-format", "format-restore"].includes(issue.rule));
+    ["parse", "read", "go-format", "python-format", "java-format", "format-restore"].includes(issue.rule));
 }
 
 function protectionIssue(ranges) {

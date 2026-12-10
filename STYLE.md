@@ -28,7 +28,7 @@ ignore: []
 ## 用注释跳过格式化
 
 - `codestyle:ignore-file` 放在文件开头的独立注释中，跳过该文件的 CodeStyle 格式化和风格检查。
-- `// no-cs` 保留紧随其后的完整语句或声明，包括跨行内容。Python 使用 `# no-cs`，CSS 使用 `/* no-cs */`。CSS 中的目标可以是一条声明、样式规则或 at-rule。
+- `// no-cs` 保留紧随其后的完整语句或声明，包括跨行内容。Go、Java、JavaScript 和 TypeScript 使用 `//` 注释。Python 使用 `# no-cs`，CSS 使用 `/* no-cs */`。CSS 中的目标可以是一条声明、样式规则或 at-rule。
 
 标记使用当前语言的注释语法并独占一行。标记和目标之间可以有空行或普通注释，遇到当前代码块的结束位置或文件末尾时停止查找。另一条语句与被保护内容共用结束行时，会移到新行继续格式化。工具无法安全格式化片段周围的代码时会保留源文件并报告位置。
 
@@ -37,6 +37,7 @@ ignore: []
 ## 格式化示例
 
 - [Go](examples/go/STYLE.md)
+- [Java](examples/java/STYLE.md)
 - [JavaScript](examples/javascript/STYLE.md)
 - [TypeScript](examples/typescript/STYLE.md)
 - [Python](examples/python/STYLE.md)
