@@ -20,6 +20,7 @@ const descriptions = {
   "frontend.expandObjectTypes": "将 TypeScript 对象类型的字段逐项展开。",
   python: "Python 函数与方法的形参布局。",
   "python.minParameters": "达到此形参数量时逐项换行。方法首个 self 或 cls 不计，false 关闭规则。",
+  lint: "通过 --with-lint 启用的项目原生格式化与检查命令。",
 };
 
 function integer(fallback, minimum) {
@@ -55,6 +56,13 @@ function directories(value = [], key) {
   return value;
 }
 
+function command(value = [], key) {
+  if (!Array.isArray(value) || value.some(arg => typeof arg !== "string" || !arg)) {
+    throw new Error(`${key} 必须是命令及其参数组成的字符串数组。`);
+  }
+  return value;
+}
+
 function group(fields) {
   return (value = {}, parent = "") => {
     if (!value || Array.isArray(value) || typeof value !== "object") {
@@ -67,6 +75,13 @@ function group(fields) {
     return Object.fromEntries(Object.entries(fields).map(([key, validate]) =>
       [key, validate(value[key], qualify(key))]));
   };
+}
+
+const lintCommands = group({ format: command, check: command });
+for (const language of ["go", "frontend", "python", "css"]) {
+  descriptions[`lint.${language}`] = `${language} 文件使用的原生命令。`;
+  descriptions[`lint.${language}.format`] = "初步格式化命令，从标准输入读取文件并向标准输出返回格式化结果。";
+  descriptions[`lint.${language}.check`] = "格式化后的只读检查命令，可用 {file} 或 {dir} 传入目标。";
 }
 
 const normalizeConfig = group({
@@ -89,6 +104,7 @@ const normalizeConfig = group({
   python: group({
     minParameters: threshold(3),
   }),
+  lint: group({ go: lintCommands, frontend: lintCommands, python: lintCommands, css: lintCommands }),
 });
 
 export const defaultStyle = normalizeConfig();

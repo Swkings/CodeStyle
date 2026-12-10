@@ -17,9 +17,11 @@ import (
 )
 
 type request struct {
-	Root  string   `json:"root"`
-	Files []string `json:"files"`
-	Write bool     `json:"write"`
+	Root         string            `json:"root"`
+	Files        []string          `json:"files"`
+	Sources      map[string]string `json:"sources"`
+	Write        bool              `json:"write"`
+	CommentsOnly bool              `json:"commentsOnly"`
 	styleOptions
 }
 
@@ -55,9 +57,20 @@ type diagnostic struct {
 }
 
 type fileResult struct {
-	Path        string       `json:"path"`
-	Output      *string      `json:"output,omitempty"`
-	Diagnostics []diagnostic `json:"diagnostics"`
+	Path         string       `json:"path"`
+	Output       *string      `json:"output,omitempty"`
+	Diagnostics  []diagnostic `json:"diagnostics"`
+	CommentLines []int        `json:"commentLines,omitempty"`
+	Units        []syntaxUnit `json:"units,omitempty"`
+}
+
+// Columns use zero-based UTF-8 offsets, as in Python's AST.
+type syntaxUnit struct {
+	First     int  `json:"first"`
+	StartByte int  `json:"startByte"`
+	Last      int  `json:"last"`
+	EndByte   int  `json:"endByte"`
+	Comma     bool `json:"comma,omitempty"`
 }
 
 type response struct {
@@ -103,6 +116,7 @@ func run(
 	}
 	files := make([]*goSource, len(req.Files))
 	results := make([]fileResult, len(req.Files))
+	overlay := map[string][]byte{}
 	for i, name := range req.Files {
 		results[i] = fileResult{
 			Path:        name,
@@ -114,12 +128,26 @@ func run(
 		}
 
 		absolutePath := filepath.Join(root, path)
-		source, err := os.ReadFile(absolutePath)
-		if err != nil {
-			results[i].Diagnostics = append(results[i].Diagnostics, issue("read", err.Error()))
-			continue
+		var source []byte
+		if prepared, ok := req.Sources[name]; ok {
+			source = []byte(prepared)
+			overlay[absolutePath] = source
+		} else {
+			var err error
+			source, err = os.ReadFile(absolutePath)
+			if err != nil {
+				results[i].Diagnostics = append(results[i].Diagnostics, issue("read", err.Error()))
+				continue
+			}
 		}
 
+		if req.CommentsOnly {
+			results[i].CommentLines = sourceCommentLines(name, source)
+			if bytes.Contains(source, []byte("no-cs")) {
+				results[i].Units = sourceUnits(name, source)
+			}
+			continue
+		}
 		file, err := parseSource(name, absolutePath, source)
 		if err != nil {
 			results[i].Diagnostics = parseIssues(err, name, source)
@@ -130,17 +158,19 @@ func run(
 		}
 	}
 
-	types := newSyntaxTypes(files)
-	hints := moduleTypeHints(ctx, files)
-	for i, file := range files {
-		if file == nil {
-			continue
-		}
-		output, issues := processFile(file, req.Write, req.styleOptions, types, hints[file.fullPath])
-		results[i].Diagnostics = append(results[i].Diagnostics, issues...)
-		if output != nil {
-			formatted := string(output)
-			results[i].Output = &formatted
+	if !req.CommentsOnly {
+		types := newSyntaxTypes(files)
+		hints := moduleTypeHints(ctx, files, overlay)
+		for i, file := range files {
+			if file == nil {
+				continue
+			}
+			output, issues := processFile(file, req.Write, req.styleOptions, types, hints[file.fullPath])
+			results[i].Diagnostics = append(results[i].Diagnostics, issues...)
+			if output != nil {
+				formatted := string(output)
+				results[i].Output = &formatted
+			}
 		}
 	}
 
@@ -149,6 +179,50 @@ func run(
 	return encoder.Encode(response{
 		Files: results,
 	})
+}
+
+func sourceUnits(name string, source []byte) []syntaxUnit {
+	file, err := parseSource(name, name, source)
+	if err != nil {
+		return nil
+	}
+	var units []syntaxUnit
+	ast.Inspect(file.tree, func(node ast.Node) bool {
+		switch node.(type) {
+		case ast.Decl, ast.Stmt, ast.Spec, *ast.Field:
+			if node.End() > node.Pos() {
+				first := file.positions.PositionFor(node.Pos(), false)
+				last := file.positions.PositionFor(node.End(), false)
+				_, comma := node.(*ast.Field)
+				units = append(units, syntaxUnit{
+					First:     first.Line,
+					StartByte: first.Column - 1,
+					Last:      last.Line,
+					EndByte:   last.Column - 1,
+					Comma:     comma,
+				})
+			}
+		}
+		return true
+	})
+	return units
+}
+
+func sourceCommentLines(name string, source []byte) []int {
+	set := token.NewFileSet()
+	file := set.AddFile(name, -1, len(source))
+	var scan scanner.Scanner
+	scan.Init(file, source, nil, scanner.ScanComments)
+	var lines []int
+	for {
+		pos, kind, _ := scan.Scan()
+		switch kind {
+		case token.COMMENT:
+			lines = append(lines, file.PositionFor(pos, false).Line)
+		case token.EOF:
+			return lines
+		}
+	}
 }
 
 func parseSource(

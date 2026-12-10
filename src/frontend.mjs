@@ -14,6 +14,28 @@ function parse(path, source) {
   return ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
 }
 
+export function sameFrontendSyntax(path, before, after) {
+  function structure(source) {
+    const parts = [];
+    function visit(node) {
+      if (ts.isParenthesizedExpression(node) || ts.isParenthesizedTypeNode(node)) {
+        visit(ts.isParenthesizedExpression(node) ? node.expression : node.type);
+        return;
+      }
+      parts.push(node.kind);
+      if (ts.isIdentifier(node) || ts.isPrivateIdentifier(node) || ts.isLiteralExpression(node) ||
+          ts.isTemplateLiteralToken(node) || ts.isJsxText(node)) {
+        parts.push(node.rawText ?? node.text);
+      }
+      ts.forEachChild(node, visit);
+      parts.push(-1);
+    }
+    visit(parse(path, source));
+    return JSON.stringify(parts);
+  }
+  return structure(before) === structure(after);
+}
+
 function position(file, offset) {
   const { line, character } = file.getLineAndCharacterOfPosition(offset);
   return { line: line + 1, column: character + 1 };
@@ -190,6 +212,54 @@ function improves(candidate, original) {
   return candidate.count < original.count || candidate.count === original.count && candidate.excess < original.excess;
 }
 
+function wrapLogical(path, source, eol, maxWidth, tabWidth) {
+  const and = ts.SyntaxKind.AmpersandAmpersandToken;
+  const or = ts.SyntaxKind.BarBarToken;
+  for (;;) {
+    const lines = source.split(/\r?\n/);
+    const wide = lines.map(line => columns(line, tabWidth) > maxWidth);
+    if (!wide.includes(true)) return source;
+
+    const file = parse(path, source);
+    const lineAt = offset => file.getLineAndCharacterOfPosition(offset).line;
+    const groups = new Map();
+    function visit(node) {
+      if (ts.isBinaryExpression(node)) {
+        const operator = node.operatorToken.kind;
+        const parent = node.parent;
+        const continuesOuter = ts.isBinaryExpression(parent) && parent.operatorToken.kind === operator &&
+          parent.left === node;
+        if ((operator === or || operator === and) && !continuesOuter) {
+          const indent = lines[lineAt(node.getStart(file))].match(/^[ \t]*/)[0];
+          const deeper = indent + (indent.includes("\t") ? "\t" : "  ");
+          for (let branch = node; ts.isBinaryExpression(branch) && branch.operatorToken.kind === operator;
+            branch = branch.left) {
+            const to = branch.right.getStart(file);
+            const line = lineAt(to);
+            if (!wide[line] || lineAt(branch.operatorToken.end) !== line) continue;
+            let group = groups.get(line);
+            if (!group) {
+              group = { node, edits: [] };
+              groups.set(line, group);
+            }
+            if (group.node !== node || (operator === and && group.edits.length)) continue;
+            let from = to;
+            while (/[ \t]/.test(source[from - 1] ?? "")) from--;
+            group.edits.push({ from, to, deeper });
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(file);
+    const edits = [...groups.values()].flatMap(group => group.edits);
+    if (!edits.length) return source;
+    for (const { from, to, deeper } of edits.sort((left, right) => right.from - left.from)) {
+      source = source.slice(0, from) + eol + deeper + source.slice(to);
+    }
+  }
+}
+
 export async function formatFrontend(
   path,
   source,
@@ -202,7 +272,8 @@ export async function formatFrontend(
   const eol = endOfLine === "crlf" ? "\r\n" : "\n";
   if (!css && parse(path, source).parseDiagnostics.length) return source;
 
-  const layout = value => css ? value : applyLayout(path, value, eol, frontend);
+  const layout = value => css ? value :
+    wrapLogical(path, applyLayout(path, value, eol, frontend), eol, maxWidth, tabWidth);
   let result = layout(source);
   const original = width(result, maxWidth, tabWidth);
   if (!original.count) return result;

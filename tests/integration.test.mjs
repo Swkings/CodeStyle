@@ -177,7 +177,7 @@ test("只读取 codestyle.yaml，省略或留空时使用默认值", async t => 
 test("自定义制表符列宽同时用于诊断和 Go、Python、前端的断行", async t => {
   const source = {
     "codestyle.yaml": "maxWidth: 54\ntabWidth: 1\n",
-    "main.go": "package example\nfunc f() {\n\t_ = []int{12345678, 12345678, 12345678, 12345678}\n}\n",
+    "main.go": "package example\n\nfunc f() {\n\t_ = []int{12345678, 12345678, 12345678, 12345678}\n}\n",
     "main.py": "def f():\n\tvalues = [12345678, 12345678, 12345678, 12345678]\n",
     "main.ts": "function f() {\n\tconst xs = [12345678, 12345678, 12345678, 12345678];\n}\n",
   };
@@ -304,6 +304,262 @@ test("Git 项目自动检查跟踪文件和未忽略的新源码，跳过本地�
   assert.equal(await readFile(join(root, "scratch/untracked.ts"), "utf8"), "const broken = ;");
   assert.equal(await readFile(join(root, "external/source.ts"), "utf8"), "const broken = ;");
   assert.deepEqual(run(root, "format", "private.ts"), { status: 0, scanned: 0, changed: [], diagnostics: [] });
+});
+
+test("--changed 只格式化 Git 变更文件的工作区版本", async t => {
+  const source = "function f(a, b, c) {}\n";
+  const generated = "// @generated\n" + source;
+  const root = await project(t, {
+    ".gitignore": "ignored.ts\n",
+    "codestyle.yaml": "ignore: [skip/**]\n",
+    "src/clean.ts": source,
+    "src/staged.ts": source,
+    "src/edit.ts": source,
+    "src/deleted.ts": source,
+    "old.ts": source,
+  });
+  const exec = promisify(execFile);
+  const git = (...args) => exec("git", args, { cwd: root });
+  await git("init", "-q");
+  assert.equal(run(root, "lint", "--changed", "src").scanned, 4);
+  await git("add", ".");
+  await git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "baseline");
+  assert.deepEqual(run(root, "fmt", "--changed"), { status: 0, scanned: 0, changed: [], diagnostics: [] });
+
+  await writeFile(join(root, "src/staged.ts"), source.replace(" f(", " staged("));
+  await git("add", "src/staged.ts");
+  await writeFile(join(root, "src/staged.ts"), source.replace(" f(", " workingTree("));
+  await writeFile(join(root, "src/edit.ts"), source.replace(" f(", " edit("));
+  await git("rm", "src/deleted.ts");
+  await git("mv", "old.ts", "src/renamed.ts");
+  const newPath = "src/new file\nwith newline.ts";
+  await writeFile(join(root, newPath), source);
+  await writeFile(join(root, "src/generated.ts"), generated);
+  await writeFile(join(root, "ignored.ts"), source);
+  await mkdir(join(root, "skip"));
+  await writeFile(join(root, "skip/ignore.ts"), source);
+
+  const paths = ["src/edit.ts", newPath, "src/renamed.ts", "src/staged.ts"];
+  const initial = run(root, "lint", "--changed", "src");
+  assert.deepEqual([...new Set(initial.diagnostics.map(issue => issue.path))], paths);
+  assert.deepEqual(run(root, "fmt", "--changed", "--root", "src"), {
+    status: 0, scanned: 4, changed: paths.map(path => path.slice(4)), diagnostics: [],
+  });
+  assert.equal((await git("show", ":src/staged.ts")).stdout, source.replace(" f(", " staged("));
+  assert.match(await readFile(join(root, "src/staged.ts"), "utf8"), /^function workingTree\(\n/);
+  assert.equal(await readFile(join(root, "src/clean.ts"), "utf8"), source);
+  assert.equal(await readFile(join(root, "src/generated.ts"), "utf8"), generated);
+  assert.equal(await readFile(join(root, "ignored.ts"), "utf8"), source);
+  assert.equal(await readFile(join(root, "skip/ignore.ts"), "utf8"), source);
+  assert.deepEqual(run(root, "fmt", "--changed"), { status: 0, scanned: 4, changed: [], diagnostics: [] });
+});
+
+test("--changed 在普通目录报错并保留源码", async t => {
+  const source = "function f(a,b,c){}\n";
+  const root = await project(t, { "example.js": source });
+  const result = spawnSync(process.execPath, [cli, "fmt", "--changed"], { cwd: root, encoding: "utf8" });
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /Git/);
+  assert.equal(await readFile(join(root, "example.js"), "utf8"), source);
+});
+
+test("长条件优先保留同一逻辑分支，Go 字段按 gofmt 对齐", async t => {
+  const expression = "activeAccount && acceptedTerms || approvedReview && recordedAudit || automatedApproval && trustedSource";
+  const root = await project(t, {
+    "codestyle.yaml": "maxWidth: 64\n",
+    "sample.go": "package sample\n\ntype Record struct { X int; Elevation float64 }\n\n" +
+      "func canPublish() bool {\n\treturn " + expression + "\n}\n",
+    "sample.ts": "if (" + expression + ") publish();\n",
+    "sample.py": "if " + expression.replaceAll("&&", "and").replaceAll("||", "or") + ":\n    publish()\n",
+  });
+  assert.deepEqual(run(root, "fmt"), {
+    status: 0, scanned: 3, changed: ["sample.go", "sample.py", "sample.ts"], diagnostics: [],
+  });
+  const go = await readFile(join(root, "sample.go"), "utf8");
+  const ts = await readFile(join(root, "sample.ts"), "utf8");
+  const py = await readFile(join(root, "sample.py"), "utf8");
+  assert.match(go, /X +int\n\s*Elevation float64/);
+  for (const source of [go, ts]) {
+    assert.match(source, /activeAccount && acceptedTerms \|\|\n\s+approvedReview && recordedAudit \|\|\n\s+automatedApproval && trustedSource/);
+  }
+  assert.match(py, /if \(\n    activeAccount and acceptedTerms\n    or approvedReview and recordedAudit\n    or automatedApproval and trustedSource\n\):/);
+  assert.deepEqual(run(root, "fmt").changed, []);
+});
+
+test("--with-lint 对选中文件先运行原生格式化，写入 CodeStyle 布局后只读检查", async t => {
+  const config = {
+    lint: { frontend: {
+      format: [process.execPath, "lint-tool.txt", "format", "{file}"],
+      check: [process.execPath, "lint-tool.txt", "check", "{file}"],
+    } },
+  };
+  const source = "function before(a,b,c){}\n";
+  const generated = "// @generated\n" + source;
+  const root = await project(t, {
+    "codestyle.yaml": JSON.stringify(config),
+    "sample.js": source,
+    "generated.js": generated,
+    "lint-tool.txt": [
+      'const fs = require("node:fs");',
+      "const [, , mode, file] = process.argv;",
+      'fs.appendFileSync("calls.txt", mode + " " + file + "\\n");',
+      'if (mode === "format") {',
+      '  process.stdout.write(fs.readFileSync(0, "utf8").replace("before", "after"));',
+      "} else {",
+      '  const text = fs.readFileSync(file, "utf8");',
+      '  if (!text.startsWith("function after(\\n")) process.exit(2);',
+      '  console.log("fixture diagnostic");',
+      "  process.exitCode = 1;",
+      "}",
+    ].join("\n"),
+  });
+  await promisify(execFile)("git", ["init", "-q"], { cwd: root });
+  const formatted = run(root, "fmt", "--changed", "--with-lint");
+  assert.equal(formatted.status, 1);
+  assert.equal(formatted.scanned, 1);
+  assert.deepEqual(formatted.changed, ["sample.js"]);
+  assert.deepEqual(formatted.diagnostics.map(({ rule, message }) => [rule, message]), [
+    ["native-lint", "fixture diagnostic"],
+  ]);
+  assert.equal(await readFile(join(root, "calls.txt"), "utf8"), "format ./sample.js\ncheck ./sample.js\n");
+  assert.equal(await readFile(join(root, "generated.js"), "utf8"), generated);
+  assert.deepEqual(run(root, "lint", "--with-lint").changed, []);
+  assert.equal(await readFile(join(root, "calls.txt"), "utf8"), "format ./sample.js\ncheck ./sample.js\ncheck ./sample.js\n");
+});
+
+test("ignore-file 在各语言跳过检查与格式化，也适用于 Git 增量模式", async t => {
+  const files = {
+    "ignore.go": "// codestyle:ignore-file\npackage example\nfunc ignore(a,b,c int){}\n",
+    "ignore.py": "#!/usr/bin/env python3\n# codestyle:ignore-file\ndef ignore(a,b,c): pass\n",
+    "ignore.js": "// codestyle:ignore-file\nconst invalid = ;\n",
+    "ignore.ts": "/* codestyle:ignore-file */\ninterface Record { x:number; y:number }\n",
+    "ignore.css": "/* codestyle:ignore-file */\n.ignored{color:red}\n",
+  };
+  const root = await project(t, files);
+  await promisify(execFile)("git", ["init", "-q"], { cwd: root });
+  const empty = { status: 0, scanned: 0, changed: [], diagnostics: [] };
+  assert.deepEqual(run(root, "fmt", "--changed"), empty);
+  assert.deepEqual(run(root, "lint"), empty);
+  for (const [path, source] of Object.entries(files)) {
+    assert.equal(await readFile(join(root, path), "utf8"), source);
+  }
+});
+
+test("no-cs 在各语言保护下一条跨行语句并继续格式化其他代码", async t => {
+  const protectedText = "do not align: " + "x".repeat(85);
+  const regions = {
+    "sample.go": `// no-cs\n\n// Doc for ignored.\nfunc ignored(a,b,c int) [3]int {\n` +
+      `\treturn [3]int{a,   b,   c} // ${protectedText}\n}\n`,
+    "sample.js": `// no-cs\r\nif (ready) {\r\n  consume(first,second,third); // ${protectedText}\r\n` +
+      "} else {\r\n  consume(fourth, fifth, sixth);\r\n}\r\n",
+    "sample.ts": `// no-cs\ninterface Raw {\n  a:number; b:number // ${protectedText}\n}\n`,
+    "sample.py": `    # no-cs\n    @(\n        decorate\n    )\n    async def ignored(a,b,c):\n` +
+      `        return a,   b,   c  # ${protectedText}\n`,
+    "sample.css": `/* no-cs */\n@media all {\n  .ignore{color:red;--raw:${protectedText.replaceAll(" ", "-")}}\n}\n`,
+  };
+  const root = await project(t, {
+    "codestyle.yaml": "maxWidth: 65\n",
+    "sample.go": "package example\n\n" + regions["sample.go"] + "\nfunc format(a,b,c int){}\n",
+    "sample.js": regions["sample.js"] + "function format(a,b,c){}\r\n",
+    "sample.ts": regions["sample.ts"] + "interface Format { x:number; y:number }\n",
+    "sample.py": "if enabled:\n" + regions["sample.py"] + "\ndef format(a,b,c): pass\n",
+    "sample.css": regions["sample.css"] +
+      ".pane { color: var(--foreground); background-color: var(--background); border: 1px solid var(--line); }\n",
+  });
+  const paths = Object.keys(regions).sort();
+  const before = run(root, "lint");
+  assert.equal(before.status, 1);
+  assert.equal(before.diagnostics.filter(issue => issue.rule === "line-width").length, 1);
+  assert.deepEqual(run(root, "fmt"), { status: 0, scanned: 5, changed: paths, diagnostics: [] });
+  for (const [path, snippet] of Object.entries(regions)) {
+    assert.ok((await readFile(join(root, path), "utf8")).includes(snippet), path);
+  }
+  assert.deepEqual(run(root, "fmt"), { status: 0, scanned: 5, changed: [], diagnostics: [] });
+  assert.deepEqual(run(root, "lint"), { status: 0, scanned: 5, changed: [], diagnostics: [] });
+});
+
+test("代码中的字符串、JSX 文本和外层注释不启用内部的标记", async t => {
+  const root = await project(t, {
+    "sample.go": "package example\n\nconst s = `\n// no-cs\n`\n\nfunc f(a,b,c int) {}\n",
+    "sample.py": 'text = """\n# no-cs\n"""\n\ndef f(a,b,c): pass\n',
+    "sample.tsx": "const jsx = <p>\n// codestyle:ignore-file\n</p>;\n" +
+      "const text = `\n// no-cs\n`;\nfunction f(a,b,c) {}\n",
+    "sample.css": "/* 示例注释\n/* no-cs */\n" +
+      ".pane { color: var(--background); padding: var(--large-spacing); background: var(--background-color); border: 1px solid var(--line); }\n",
+  });
+  const first = run(root, "fmt");
+  assert.equal(first.status, 0);
+  assert.deepEqual(first.changed, ["sample.css", "sample.go", "sample.py", "sample.tsx"]);
+});
+
+test("no-cs 保护同一行中的首条声明，第二条仍参与检查和格式化", async t => {
+  const raw = 'type Raw = { text: "🐍"; extra: string };';
+  const root = await project(t, {
+    "sample.ts": "// no-cs\n" + raw + " type Format = { first: number; second: number };\n",
+    "sample.py": '# no-cs\nraw  =  "🐍"; formatted = [firstVeryLongName, secondVeryLongName, thirdVeryLongName, ' +
+      "fourthVeryLongName]\n",
+    "sample.go": "package example\n\nfunc f() {\n\t// no-cs\n\tvar raw = struct{ a int }{7}; " +
+      "var formatted = struct{ b int }{8}\n\t_, _ = raw, formatted\n}\n",
+    "sample.css": ".pane {\n  /* no-cs */\n  color:   purple; background: var(--panel-background-default); " +
+      "border: 1px solid var(--border);\n}\n",
+    "codestyle.yaml": "maxWidth: 70\n",
+  });
+  const before = run(root, "lint", "sample.ts");
+  assert.ok(before.diagnostics.some(issue => issue.rule === "type-fields" && issue.column > raw.length));
+  assert.deepEqual(run(root, "fmt"), {
+    status: 0, scanned: 4, changed: ["sample.css", "sample.go", "sample.py", "sample.ts"], diagnostics: [],
+  });
+  assert.ok((await readFile(join(root, "sample.ts"), "utf8")).includes(raw + "\ntype Format = {\n"));
+  assert.match(await readFile(join(root, "sample.py"), "utf8"), /raw  =  "🐍";\nformatted = \[\n/u);
+  assert.match(await readFile(join(root, "sample.go"), "utf8"), /var raw = struct\{ a int \}\{7\};\n\tvar formatted = struct \{\n/);
+  assert.match(await readFile(join(root, "sample.css"), "utf8"), /color:   purple;\n  background: var\(--panel-background-default\);\n  border:/);
+  assert.deepEqual(run(root, "fmt").changed, []);
+});
+
+test("no-cs 保留 JavaScript 无花括号分支中的下一条语句", async t => {
+  const region = "  // no-cs\n  send(\n    first,   second,   third,\n  );\n";
+  const root = await project(t, {
+    "sample.js": "if (ready)\n" + region + "else\n  sendFallback();\n\nfunction format(a,b,c){}\n",
+  });
+  assert.deepEqual(run(root, "fmt"), { status: 0, scanned: 1, changed: ["sample.js"], diagnostics: [] });
+  assert.ok((await readFile(join(root, "sample.js"), "utf8")).includes(region + "else\n"));
+});
+
+test("no-cs 不跨越块末尾查找目标，旧起止注释作为普通注释", async t => {
+  const root = await project(t, {
+    "sample.js": "function wrapper() {\n  // no-cs\n}\n\n" +
+      "// codestyle:off\nfunction format(a,b,c){}\n// codestyle:on\n// no-cs\n",
+    "sample.py": "if ready:\n    send()\n    # no-cs\n\ndef format(a,b,c): pass\n",
+  });
+  assert.deepEqual(run(root, "fmt"), { status: 0, scanned: 2, changed: ["sample.js", "sample.py"], diagnostics: [] });
+  assert.match(await readFile(join(root, "sample.js"), "utf8"), /function format\(\n/);
+  assert.match(await readFile(join(root, "sample.py"), "utf8"), /def format\(\n/);
+});
+
+test("局部保护文件仅运行原生只读检查，整文件保护不调用原生工具", async t => {
+  const config = {
+    lint: { frontend: {
+      format: [process.execPath, "tool.txt", "format", "{file}"],
+      check: [process.execPath, "tool.txt", "check", "{file}"],
+    } },
+  };
+  const region = "// no-cs\nfunction raw(a,b,c){}\n";
+  const root = await project(t, {
+    "codestyle.yaml": JSON.stringify(config),
+    "local.js": region + "function format(a,b,c){}\n",
+    "skipped.js": "// codestyle:ignore-file\nfunction skip(a,b,c){}\n",
+    "tool.txt": [
+      'const fs = require("node:fs");',
+      "const [, , mode, file] = process.argv;",
+      'fs.appendFileSync("calls.txt", mode + " " + file + "\\n");',
+      'if (mode === "format") process.exit(2);',
+    ].join("\n"),
+  });
+  assert.deepEqual(run(root, "fmt", "--with-lint"), {
+    status: 0, scanned: 1, changed: ["local.js"], diagnostics: [],
+  });
+  assert.ok((await readFile(join(root, "local.js"), "utf8")).startsWith(region));
+  assert.equal(await readFile(join(root, "calls.txt"), "utf8"), "check ./local.js\n");
 });
 
 test("普通目录默认跳过缓存、构建产物和嵌套仓库", async t => {

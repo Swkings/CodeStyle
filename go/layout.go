@@ -47,6 +47,19 @@ func processFile(
 	[]diagnostic,
 ) {
 	classes := types.classes(file, hints)
+	original := file.text
+	if write {
+		baseline, err := format.Source(original)
+		if err != nil {
+			return nil, []diagnostic{issue("go-format", err.Error())}
+		}
+		if !bytes.Equal(baseline, original) {
+			file, err = parseSource(file.path, file.fullPath, baseline)
+			if err != nil {
+				return nil, parseIssues(err, file.path, baseline)
+			}
+		}
+	}
 	e := &editor{
 		file:     file,
 		useEdits: write,
@@ -85,7 +98,7 @@ func processFile(
 		file: final,
 	}
 	verified.checkLayouts(classes, options.Layout)
-	if bytes.Equal(file.text, output) {
+	if bytes.Equal(original, output) {
 		return nil, verified.issues
 	}
 	return output, verified.issues

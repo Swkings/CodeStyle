@@ -66,6 +66,7 @@ func (e *editor) wrapLongLines(maxWidth, tabWidth int) {
 	}
 
 	preserve := map[*ast.BasicLit]bool{}
+	grouped := map[*ast.BinaryExpr]bool{}
 	ast.Inspect(e.file.tree, func(node ast.Node) bool {
 		switch n := node.(type) {
 		case *ast.ImportSpec:
@@ -102,11 +103,30 @@ func (e *editor) wrapLongLines(maxWidth, tabWidth int) {
 				}
 			}
 		case *ast.BinaryExpr:
-			priority := 31
-			if n.Op == token.LAND || n.Op == token.LOR {
-				priority = 75
+			switch n.Op {
+			case token.LOR:
+				if !grouped[n] {
+					var splits []token.Pos
+					for branch := n; branch != nil && branch.Op == token.LOR; {
+						grouped[branch] = true
+						if e.sameLine(branch.OpPos, branch.Y.Pos()) && wide[e.line(branch.Y.Pos())] {
+							splits = append(splits, branch.Y.Pos())
+						}
+						branch, _ = branch.X.(*ast.BinaryExpr)
+					}
+					for _, pos := range splits {
+						offer(pos, 75, func() {
+							for _, breakAt := range splits {
+								e.editAt(breakAt).breakLine = true
+							}
+						})
+					}
+				}
+			case token.LAND:
+				breakAfter(n.OpPos, n.Y.Pos(), 75)
+			default:
+				breakAfter(n.OpPos, n.Y.Pos(), 31)
 			}
-			breakAfter(n.OpPos, n.Y.Pos(), priority)
 		case *ast.BlockStmt:
 			if len(n.List) > 0 && e.sameLine(n.Lbrace, n.Rbrace) {
 				list(n.Lbrace, n.Rbrace, nodeSpans(n.List), false, 45)

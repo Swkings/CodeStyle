@@ -73,27 +73,48 @@ function selected(
     (directory && entry.startsWith(`${path}/`)));
 }
 
-async function gitInventory(root) {
+function git(root, args) {
+  return run("git", args, {
+    cwd: root,
+    env: { ...process.env, LC_ALL: "C" },
+    maxBuffer: 64 * 1024 * 1024,
+    windowsHide: true,
+  });
+}
+
+async function gitChanges(root, excludes) {
+  // 分开比较索引和工作区，暂存后再次编辑的文件也保留在候选中。
+  const diff = ["diff", "--name-only", "--no-renames", "-z", "--relative", "--diff-filter=ACMT"];
+  const results = await Promise.all([
+    git(root, [...diff, "--cached", "--"]),
+    git(root, [...diff, "--"]),
+    git(root, ["ls-files", "-z", "--others", "--exclude-standard", ...excludes, "--"]),
+  ]);
+  return results.flatMap(({ stdout }) => stdout.split("\0"));
+}
+
+async function gitInventory(root, onlyChanged) {
   // 这些目录通常存放构建产物，但项目可能在其中跟踪手写脚本。只从 Git 的未跟踪文件中排除它们。
   const excludes = [...excludedDirectories, ...outputDirectories].map(name => `--exclude=${name}/`);
-  let stdout;
+  let paths;
   try {
-    ({ stdout } = await run(
-      "git",
-      ["ls-files", "-z", "--cached", "--others", "--exclude-standard", ...excludes, "--"],
-      {
-        cwd: root,
-        env: { ...process.env, LC_ALL: "C" },
-        maxBuffer: 64 * 1024 * 1024,
-        windowsHide: true,
-      },
-    ));
+    if (onlyChanged) {
+      const { stdout } = await git(root, ["rev-parse", "--is-inside-work-tree"]);
+      if (stdout.trim() !== "true") throw new Error("--changed 需要 Git 工作区。");
+      paths = await gitChanges(root, excludes);
+    } else {
+      const { stdout } = await git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard", ...excludes, "--"]);
+      paths = stdout.split("\0");
+    }
   } catch (error) {
-    if (error.code === "ENOENT" || /not a git repository/i.test(error.stderr ?? "")) return undefined;
+    if (error.code === "ENOENT" || /not a git repository/i.test(error.stderr ?? "")) {
+      if (onlyChanged) throw new Error("--changed 需要 Git 和 Git 工作区。", { cause: error });
+      return undefined;
+    }
     throw error;
   }
 
-  const files = new Set(stdout.split("\0").filter(sourceFile));
+  const files = new Set(paths.filter(sourceFile));
   const directories = new Set();
   for (const path of files) {
     for (let parent = posix.dirname(path); parent !== "." && !directories.has(parent); parent = posix.dirname(parent)) {
@@ -116,13 +137,14 @@ async function isNestedRepository(path) {
 export async function projectFiles(
   root,
   { ignore, directories },
-  paths
+  paths,
+  onlyChanged
 ) {
   const files = [];
   const [specified, configured, git] = await Promise.all([
     selectedPaths(root, paths),
     selectedPaths(root, directories, true),
-    gitInventory(root),
+    gitInventory(root, onlyChanged),
   ]);
 
   async function visit(directory) {

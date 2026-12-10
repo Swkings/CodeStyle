@@ -2,9 +2,51 @@
 
 [代码风格总览](../../STYLE.md)
 
+## 用注释保留原排版
+
+```yaml
+# 源码注释 codestyle:ignore-file 跳过整个文件的 CodeStyle 格式化和检查。
+# 源码注释 no-cs 保留下一条完整语句或声明的原排版。
+```
+
+`codestyle:ignore-file` 用于整文件，`no-cs` 用于下一条完整语句或声明。标记须为独立注释，适合保留手工排版的测试样本或表格。用法和检查范围见 [跳过格式化](../../STYLE.md#用注释跳过格式化)。
+
+## 长条件
+
+```yaml
+# 默认 120 列，最小值为 40。超宽时尝试按逻辑分支断行。
+maxWidth: 120
+# 默认每个制表符按 4 列计算，取大于等于 1 的整数。
+tabWidth: 4
+```
+
+先在外层逻辑分支处换行。一个分支里紧密关联的判断保持相邻，分支仍超宽时继续拆分。括号和逻辑运算顺序沿用原代码。
+
+```js
+if (account.identityVerificationComplete && account.hasAcceptedCurrentTermsOfService ||
+  review.approvedBySupervisor && review.hasValidAuditRecord) {
+  publish();
+}
+```
+
+```python
+if (
+    account.identity_verification_complete and account.has_accepted_current_terms_of_service
+    or review.approved_by_supervisor and review.has_valid_audit_record
+):
+    publish()
+```
+
 ## 手动调整
 
 ### 仍然超宽的 SQL
+
+```yaml
+# 默认 120 列，最小值为 40。格式化后仍超宽的行会产生行宽诊断。
+maxWidth: 120
+# 默认每个制表符按 4 列计算，取大于等于 1 的整数。
+tabWidth: 4
+```
 
 格式化后仍超宽的字符串、正则和测试数据会报告位置。手动拆分时保留原来的值。
 
@@ -26,7 +68,11 @@ const query =
 
 ### 用中文说明业务逻辑
 
-遇到事务重放、并发顺序、坐标变换和组件嵌套等复杂逻辑，在相关代码旁用中文说明原因、边界条件或不变量。作者和审查者负责核对注释与代码行为。
+```yaml
+# 由作者和审查者核对中文业务注释与代码行为。
+```
+
+遇到事务重放、并发顺序、坐标变换和组件嵌套等复杂逻辑，在相关代码旁用中文说明原因、边界条件或不变量。
 
 **调整前**
 
@@ -45,7 +91,13 @@ applySnapshot(order, event.snapshot, event.version);
 
 ## 生成文件
 
-生成文件由生成器维护。项目可用 `ignore` 补充生成目录和第三方资源路径。
+```yaml
+# 默认 []，沿用默认扫描排除项。可追加生成目录或第三方资源的 glob。
+# glob 相对项目根目录匹配。工具自动识别示例中的生成标记。
+ignore: []
+```
+
+使用项目原有的生成命令和配置更新生成文件。需要修改生成结果时，调整输入定义、模板或生成器后重新生成。
 
 **格式化前后（保持原样）**
 

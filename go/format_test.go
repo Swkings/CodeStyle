@@ -159,10 +159,10 @@ func TestPreservesStringValuesOperandPrecedenceAndLayout(t *testing.T) {
 
 func TestIneligibleStringSyntaxStaysInSingleLiteral(t *testing.T) {
 	longName := strings.Repeat("workspace", 12)
-	source := "package example\n" +
-		"import _ \"example.test/" + longName + "\"\n" +
-		"type Tagged struct {\n\tName string `json:\"" + longName + "\"`\n}\n" +
-		"const Multiline = `\n" + longName + "\n`\n" +
+	source := "package example\n\n" +
+		"import _ \"example.test/" + longName + "\"\n\n" +
+		"type Tagged struct {\n\tName string `json:\"" + longName + "\"`\n}\n\n" +
+		"const Multiline = `\n" + longName + "\n`\n\n" +
 		"//line another.go:5\n" +
 		"const LineMapped = \"" + longName + "\"\n"
 	file := parseFixture(t, source)

@@ -36,6 +36,46 @@ npm exec -- codestyle lint .
 退出码 0 表示无问题，1 表示存在诊断，2 表示命令或环境错误。
 加上 `--json` 可读取扫描数、修改列表和带文件位置的诊断。
 
+## 增量格式化
+
+```sh
+codestyle fmt --changed
+codestyle fmt --changed --with-lint
+codestyle lint --changed --with-lint
+```
+
+`--changed` 处理 Git 工作区中已暂存、未暂存及未被 Git 忽略的新文件。格式化粒度为文件，读取和写入工作区版本，Git 暂存区由原有的提交流程维护。
+可追加文件或目录缩小范围，例如 `codestyle fmt --changed internal/order`。项目的 `directories`、`ignore` 和生成文件过滤仍适用。
+工作区没有变更时扫描数为 0。新仓库可在首次提交前使用该选项。
+
+需要保留某个文件或片段的原排版时，可以使用 [跳过格式化的注释](STYLE.md#用注释跳过格式化)。
+
+## 原生格式化与检查
+
+`--with-lint` 按「原生工具初步格式化 → CodeStyle 布局 → 原生工具只读检查」的顺序执行。
+`codestyle lint --with-lint` 执行只读检查，`lint --fix --with-lint` 运行完整流程。
+
+Go 默认查找源文件所在目录至项目根目录之间最近的 `.golangci.yml` 或 `.golangci.yaml`。使用 v2 配置时，`golangci-lint fmt` 仅通过标准输入处理选中的文件，最后用 `golangci-lint run` 检查相关包。使用 v1 配置时，初步格式化使用 Go 内置的 `gofmt`，检查使用与项目配置匹配的 v1 `golangci-lint`。Go 结构体字段的列对齐由 `gofmt` 完成。
+
+Python、前端和 CSS 可在 `codestyle.yaml` 中接入项目安装的工具。以下配置适用于使用 Ruff、Prettier、ESLint 和 Stylelint 的项目。
+
+```yaml
+lint:
+  python:
+    format: [ruff, format, --stdin-filename, "{file}", "-"]
+    check: [ruff, check, "{file}"]
+  frontend:
+    format: [npx, --no-install, prettier, --stdin-filepath, "{file}"]
+    check: [npx, --no-install, eslint, "{file}"]
+  css:
+    format: [npx, --no-install, prettier, --stdin-filepath, "{file}"]
+    check: [npx, --no-install, stylelint, "{file}"]
+```
+
+自定义命令从项目根目录启动。参数中的 `{file}` 和 `{dir}` 分别展开为选中文件和所在目录的相对路径。
+`format` 命令从标准输入读取单个文件并将完整源码输出到标准输出。`check` 命令使用只读参数，退出码 1 表示发现问题。
+也可用 `lint.go` 指定项目自己的 Go 工具链，例如在 v1 项目接入 `goimports`。
+
 ## 项目配置
 
 `codestyle init` 在当前目录生成包含全部默认值和逐项中文注释的 `codestyle.yaml`。也可运行 `codestyle init 目录`。
@@ -70,7 +110,7 @@ python:
 `expand` 开关分别控制声明或字面量的逐字段展开。
 关闭声明规则后，超宽行仍可按行宽规则断行。中文业务注释由作者和审查者维护。
 
-默认只处理支持的源码类型，跳过依赖、缓存、编辑器配置目录、带生成标记的源码和压缩或打包产物。
+默认只处理支持的源码类型，跳过依赖、缓存、编辑器配置目录、带生成标记的源码和压缩或打包产物。生成文件使用项目原有生成命令更新，生成目录可通过 `ignore` 补充。
 Git 项目扫描已跟踪文件和未被 Git 忽略的新文件，其中 `build`、`out` 和 `target` 只扫描已跟踪的源码。
 普通目录跳过这些输出目录以及其中独立的 Git 仓库。
 
@@ -79,21 +119,12 @@ Git 项目扫描已跟踪文件和未被 Git 忽略的新文件，其中 `build`
 
 工具会检查构建标签不同的 Go 文件。项目包可解析时也用 Go 类型信息识别省略类型名的结构体字面量。
 
-Go 项目可先用 golangci-lint 做常规格式化，再应用声明布局和行宽，最后运行项目的 lint 命令。
-
-```sh
-golangci-lint fmt ./...
-codestyle format .
-golangci-lint run ./...
-codestyle lint .
-```
-
 Node API 返回 `{ scanned, changed, diagnostics }`。诊断含 `path`、`line`、`column`、`rule` 和 `message`。
 
 ```js
 import { checkProject, formatProject } from "aistyle-format";
 
-await formatProject({ root: ".", paths: ["internal/service"] });
+await formatProject({ root: ".", paths: ["internal/service"], changed: true, withLint: true });
 const result = await checkProject({ root: "." });
 if (result.diagnostics.length) process.exitCode = 1;
 ```

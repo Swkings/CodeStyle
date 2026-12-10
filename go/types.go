@@ -23,7 +23,7 @@ type goModule struct {
 }
 
 // 加载器只处理本机可编译的文件；布局检查仍遍历每个传入文件，类型缺失时使用语法信息。
-func moduleTypeHints(ctx context.Context, files []*goSource) typeHints {
+func moduleTypeHints(ctx context.Context, files []*goSource, overlay map[string][]byte) typeHints {
 	hints := typeHints{}
 	modules := map[string]map[string]bool{}
 	known := map[string]bool{}
@@ -63,6 +63,7 @@ func moduleTypeHints(ctx context.Context, files []*goSource) typeHints {
 			Mode:       packages.LoadSyntax,
 			Tests:      true,
 			BuildFlags: []string{"-mod=readonly"},
+			Overlay:    overlay,
 		}
 		loaded, _ := packages.Load(config, names...)
 		for _, pkg := range loaded {

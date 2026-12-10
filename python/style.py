@@ -1,6 +1,7 @@
 """通过 AST 和 token 保留 Python 签名的语义与原始注释。"""
 
 import ast
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 import io
 import json
@@ -59,6 +60,15 @@ class Source:
 
     def indentation(self, line):
         return re.match(r"[ \t]*", self.lines[line - 1]).group()
+
+    def span(self, node):
+        return (
+            self.position(node.lineno, node.col_offset),
+            self.position(node.end_lineno, node.end_col_offset),
+        )
+
+    def formatted_strings(self):
+        return [self.span(node) for node in self.nodes if isinstance(node, ast.JoinedStr)]
 
     def signatures(self, min_parameters):
         if not min_parameters:
@@ -174,10 +184,7 @@ def width(text, tab_width):
 
 
 def collection_candidates(source):
-    formatted_strings = [
-        (source.position(node.lineno, node.col_offset), source.position(node.end_lineno, node.end_col_offset))
-        for node in source.nodes if isinstance(node, ast.JoinedStr)
-    ]
+    formatted_strings = source.formatted_strings()
     for node in source.nodes:
         if isinstance(node, ast.Call):
             protected = [*node.args, *node.keywords]
@@ -230,23 +237,86 @@ def wrap_collections(source, style):
     return source.apply(edits)
 
 
+def wrap_logical(source, style):
+    wide = {
+        number for number, line in enumerate(source.lines, start=1)
+        if width(line, style.tab_width) > style.max_width
+    }
+    if not wide:
+        return source.text
+    formatted_strings = source.formatted_strings()
+    for node in source.nodes:
+        if not isinstance(node, ast.BoolOp):
+            continue
+        start, end = source.span(node)
+        if any(left <= start < right for left, right in formatted_strings):
+            continue
+        operator = "or" if isinstance(node.op, ast.Or) else "and"
+        breaks = []
+        for left, right in zip(node.values, node.values[1:]):
+            _, after_left = source.span(left)
+            before_right, _ = source.span(right)
+            first = bisect_left(source.tokens, after_left, key=lambda token: token.start)
+            last = bisect_left(source.tokens, before_right, lo=first, key=lambda token: token.start)
+            for token in source.tokens[first:last]:
+                line, column = token.start
+                if token.type == tokenize.NAME and token.string == operator and line in wide:
+                    prefix = source.lines[line - 1][:column]
+                    if prefix.strip():
+                        breaks.append((source.offset((line, len(prefix.rstrip(" \t")))), source.offset(token.start)))
+        if not breaks:
+            continue
+
+        indent = source.indentation(start[0])
+        enclosing = [
+            source.tokens[opening] for opening, closing in source.brackets.items()
+            if source.tokens[opening].end <= start and end <= source.tokens[closing].start
+        ]
+        deeper = indent
+        edits = []
+        if not enclosing:
+            deeper += source.unit
+            first, last = source.offset(start), source.offset(end)
+            edits.extend([
+                (first, first, "(" + source.newline + deeper),
+                (last, last, source.newline + indent + ")"),
+            ])
+        elif max(token.start for token in enclosing)[0] == start[0]:
+            deeper += source.unit
+        edits.extend((first, last, source.newline + deeper) for first, last in breaks)
+        return source.apply(edits)
+    return source.text
+
+
 def inspect_file(
     root,
     name,
     write,
     style,
+    text=None,
+    verify_original=False,
 ):
     result = {"path": name, "diagnostics": []}
     try:
-        text = (root / name).read_bytes().decode("utf-8")
+        if text is None:
+            text = (root / name).read_bytes().decode("utf-8")
         bom = "\ufeff" if text.startswith("\ufeff") else ""
         source = Source(name, text[len(bom):])
+        if verify_original:
+            original = (root / name).read_bytes().decode("utf-8-sig")
+            if ast.dump(ast.parse(original, filename=name)) != ast.dump(source.tree):
+                result["diagnostics"].append({
+                    "line": 1, "column": 1, "rule": "format-restore", "message": "恢复片段后语法结构发生变化。",
+                })
+                return result
         result["diagnostics"], edits = signature_changes(source, style.min_parameters)
         if not write:
             return result
         output = Source(name, source.apply(edits)) if edits else source
         while True:
-            wrapped = wrap_collections(output, style)
+            wrapped = wrap_logical(output, style)
+            if wrapped == output.text:
+                wrapped = wrap_collections(output, style)
             if wrapped == output.text:
                 break
             output = Source(name, wrapped)
@@ -268,6 +338,49 @@ def inspect_file(
     return result
 
 
+def syntax_units(name, text, decorators):
+    tree = ast.parse(text, filename=name)
+    units = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.stmt):
+            continue
+        first = node.lineno
+        annotations = getattr(node, "decorator_list", [])
+        if annotations:
+            lines = decorators.get(node.col_offset, [])
+            index = bisect_right(lines, annotations[0].lineno)
+            if index:
+                first = lines[index - 1]
+        units.append({
+            "first": first, "startByte": node.col_offset,
+            "last": node.end_lineno, "endByte": node.end_col_offset,
+        })
+    return units
+
+
+def directive_syntax(root, name, text):
+    result = {"path": name, "commentLines": []}
+    if text is None:
+        try:
+            text = (root / name).read_bytes().decode("utf-8")
+        except (OSError, UnicodeError):
+            return result
+    text = text.removeprefix("\ufeff")
+    try:
+        decorators = {}
+        for token in tokenize.generate_tokens(io.StringIO(text).readline):
+            if token.type == tokenize.COMMENT:
+                result["commentLines"].append(token.start[0])
+            elif token.type == tokenize.OP and token.string == "@" and not token.line[:token.start[1]].strip():
+                decorators.setdefault(token.start[1], []).append(token.start[0])
+        if "no-cs" in text:
+            result["units"] = syntax_units(name, text, decorators)
+    except (SyntaxError, tokenize.TokenError):
+        # 普通检查会报告文件的语法问题。
+        pass
+    return result
+
+
 def main():
     request = json.load(sys.stdin.buffer)
     root = Path(request["root"])
@@ -276,7 +389,14 @@ def main():
         tab_width=request.get("tabWidth", 4),
         min_parameters=request.get("style", {}).get("minParameters", 3),
     )
-    files = [inspect_file(root, name, request["write"], style) for name in request["files"]]
+    sources = request.get("sources", {})
+    if request.get("commentsOnly"):
+        files = [directive_syntax(root, name, sources.get(name)) for name in request["files"]]
+    else:
+        files = [
+            inspect_file(root, name, request["write"], style, sources.get(name), request.get("verifyOriginal"))
+            for name in request["files"]
+        ]
     json.dump({"files": files}, sys.stdout, separators=(",", ":"))
 
 
